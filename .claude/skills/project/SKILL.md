@@ -10,4 +10,6 @@ description: "etv-station: how to verify it works (the daemon booted locally aga
   the prod container, at a time. It fetches the lines itself; never ask the user to paste them.
 - **Swarm** — read [swarm.md](swarm.md) before the first build or test in a swarm worktree.
 
+- **UI words** — in this repo a request about the "dashboard", a "channel view" or the "channel selector" means the web dashboard, `crates/etv-station/src/web_ui/shell.html` (the lineup rail, the phone's channel sheet, the Channels views). Another app's page, an IPTV player included, is that app's own request: ask before touching it.
+
 The scripts these sections call live in `tools/`.

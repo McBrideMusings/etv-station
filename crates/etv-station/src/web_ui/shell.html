@@ -58,8 +58,11 @@
   .chip .chipname { overflow: hidden; text-overflow: ellipsis; }
   /* The view picker: a native select, so a phone opens its own picker; shown beside the chip on a phone, where the view tabs are hidden. */
   #viewSelect { display: none; }
-  .chback { position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, .45); }
-  .chsheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; max-height: 80dvh; display: flex; flex-direction: column; background: var(--panel); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 18px rgba(0, 0, 0, .35); padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); }
+  .chback { position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, .45); opacity: 0; transition: opacity .22s ease-out; }
+  .chback.open { opacity: 1; }
+  .chsheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; max-height: 80dvh; display: flex; flex-direction: column; background: var(--panel); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 18px rgba(0, 0, 0, .35); padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); transform: translateY(100%); transition: transform .22s ease-out; }
+  .chsheet.open { transform: none; }
+  @media (prefers-reduced-motion: reduce) { .chback, .chsheet { transition: none; } .rskel { animation: none; } }
   .chsheet .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 8px; flex: none; }
   .chsheet input { margin: 0 12px 6px; padding: 10px 12px; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); flex: none; }
   .chsheet #chCount { padding: 0 14px 6px; flex: none; }
@@ -96,6 +99,16 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   #report { transition: opacity .15s ease; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
   #report.loading { opacity: .35; pointer-events: none; }
+  /* The empty channel view while its first load runs: grey blocks where the stats and the schedule rows will be. */
+  .rskel { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; animation: skpulse 1.2s ease-in-out infinite; }
+  .rskel i { display: block; border-radius: 4px; background: var(--line); }
+  .rskel .sk-head { width: min(260px, 60%); height: 22px; }
+  .rskel .sk-stats { display: flex; gap: 12px; flex-wrap: wrap; }
+  .rskel .sk-stats i { width: 150px; max-width: 42%; height: 54px; flex: 1 1 110px; }
+  .rskel .sk-row { display: flex; gap: 12px; align-items: center; }
+  .rskel .sk-row i:first-child { width: 56px; height: 14px; flex: none; }
+  .rskel .sk-row i:last-child { height: 34px; flex: 1; opacity: .6; }
+  @keyframes skpulse { 50% { opacity: .5; } }
   .notice { background: var(--warn-bg); color: var(--warn-fg); border-radius: 3px; padding: 4px 10px; margin-top: 6px; font-size: 12.5px; }
   .error { background: var(--err-bg); color: var(--err-fg); border-radius: 3px; padding: 10px 12px; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12.5px; }
 
@@ -555,6 +568,12 @@ const seedLabel = (seed) => (seed == null ? 'none' : typeof seed === 'object' ? 
 const days1 = (d) => (Math.round(d * 10) / 10).toFixed(1);
 const hourLabel = (h) => (h === 0 ? '12a' : h < 12 ? h + 'a' : h === 12 ? '12p' : (h - 12) + 'p');
 
+// The empty channel view while it loads. The next draw replaces it.
+function reportSkeleton() {
+  const row = (w) => `<div class="sk-row"><i></i><i style="max-width:${w}%"></i></div>`;
+  return `<div class="rskel" role="status" aria-label="Loading the channel"><i class="sk-head"></i><div class="sk-stats"><i></i><i></i><i></i><i></i></div>${[90, 70, 80, 55, 85, 65, 75].map(row).join('')}</div>`;
+}
+
 // Fetches the channel's review. The real schedule answers at once and is drawn; while a requested
 // projection runs the server answers 202 with that same real review, so the page asks again every second
 // beside a spinner and redraws when the projection has landed.
@@ -568,7 +587,7 @@ async function load(channel, project, view) {
   $('state').textContent = '';
   $('projState').textContent = '';
   // Another channel's report never stays on screen under this one's load; the same channel's dims while it reloads.
-  if (!current || current.channel !== channel) { current = null; $('report').innerHTML = ''; }
+  if (!current || current.channel !== channel) { current = null; $('report').innerHTML = reportSkeleton(); }
   $('report').classList.add('loading');
   setControls(project, true);
   const seq = ++loadSeq;
@@ -612,7 +631,7 @@ const DRAFT_POLL_MS = 15000;
 async function loadDraft(channel, project, draft, view) {
   const began = Date.now();
   $('state').textContent = '';
-  if (!current || current.channel !== channel) { current = null; $('report').innerHTML = ''; }
+  if (!current || current.channel !== channel) { current = null; $('report').innerHTML = reportSkeleton(); }
   $('report').classList.add('loading');
   setControls(project, true);
   const seq = ++loadSeq;
@@ -740,27 +759,35 @@ function openSwitcher() {
   drawSwitcher(parseRoute());
   $('chBack').hidden = false;
   $('chSheet').hidden = false;
+  void $('chSheet').offsetWidth;   // the sheet is drawn off-screen first, so the class change has a start to move from
+  $('chBack').classList.add('open');
+  $('chSheet').classList.add('open');
   for (const e of [document.querySelector('.tabs'), $('app')]) e.inert = true;
   $('chipBtn').setAttribute('aria-expanded', 'true');
   const cur = $('chList').querySelector('[aria-current="page"]');
   if (cur) cur.scrollIntoView({ block: 'center' });
   $('chSearch').focus({ preventScroll: true });
 }
+// The sheet slides down and the scrim fades; transitionend then takes both out of the page. With reduced motion there is no transition to wait for.
+const switcherOpen = () => $('chSheet').classList.contains('open');
+function hideSwitcher() { $('chBack').hidden = true; $('chSheet').hidden = true; }
+$('chSheet').addEventListener('transitionend', (e) => { if (e.target === $('chSheet') && e.propertyName === 'transform' && !switcherOpen()) hideSwitcher(); });
 function closeSwitcher(refocus) {
-  if ($('chSheet').hidden) return;
-  $('chBack').hidden = true;
-  $('chSheet').hidden = true;
+  if (!switcherOpen()) return;
+  $('chBack').classList.remove('open');
+  $('chSheet').classList.remove('open');
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) hideSwitcher();
   for (const e of [document.querySelector('.tabs'), $('app')]) e.inert = false;
   $('chipBtn').setAttribute('aria-expanded', 'false');
   if (refocus) $('chipBtn').focus();
 }
-$('chipBtn').addEventListener('click', () => ($('chSheet').hidden ? openSwitcher() : closeSwitcher(true)));
+$('chipBtn').addEventListener('click', () => (switcherOpen() ? closeSwitcher(true) : openSwitcher()));
 $('chBack').addEventListener('click', () => closeSwitcher(true));
 $('chSearch').addEventListener('input', () => drawSwitcher(parseRoute()));
 $('chList').addEventListener('click', (e) => { if (e.target.closest('a')) closeSwitcher(true); });
 const chNarrow = window.matchMedia('(max-width: 900px)');
 chNarrow.addEventListener('change', () => { if (!chNarrow.matches) closeSwitcher(false); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('chSheet').hidden) { e.stopPropagation(); closeSwitcher(true); } }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && switcherOpen()) { e.stopPropagation(); closeSwitcher(true); } }, true);
 
 // Marks where the page is: the tab, the channel in the lineup, the sub-tab, and the links that keep the days.
 function markRoute(r) {
@@ -1346,7 +1373,7 @@ async function loadGraphics(channel, view) {
   document.title = `etv-station · ${channel} · ${word}`;
   $('state').textContent = '';
   $('report').classList.remove('loading');
-  $('report').innerHTML = '<div class="muted">Loading the channel’s scripts…</div>';
+  $('report').innerHTML = reportSkeleton();
   let data;
   try {
     const res = await fetch(`/api/channels/${encodeURIComponent(channel)}/graphics`);
