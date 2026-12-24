@@ -107,17 +107,13 @@
   .psched .tag.now, .alist .tag.now { background: var(--accent); color: var(--bg); }
   .phours { margin: 0 0 10px; }
   .pairs { margin: 0 0 10px; }
-  .rtable details.why > summary { cursor: pointer; }
+  .whybtn { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .whyrow td { background: var(--panel); padding: 6px 10px; }
   .pchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
   .pchip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 16px; color: var(--fg); text-decoration: none; font-size: 13px; background: var(--panel); }
   .pchip[aria-current="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   .pchip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
   .pchip[aria-current="true"] .dot { background: var(--bg); }
-  .pstrip { padding: 10px 12px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 8px; }
-  .pcells { display: flex; gap: 2px; }
-  .pcells i { flex: 1; max-width: 18px; height: 14px; border-radius: 2px; background: var(--accent); }
-  .pcells i.n { background: #d98e04; }
-  .pstrip .warn { color: #b26a00; }
   .pbody { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
   .pbody > .ptune { order: 2; position: sticky; top: 8px; }
   .pbody > .pranking { order: 1; min-width: 0; }
@@ -2826,15 +2822,8 @@ function poolHtml(name, p, draft) {
   const moved = draft && p.edited;
   const detail = (c) => (c.audit && c.audit.detail) || {};
   const short = (m) => m.replace(/^keywords?: /, '').replace(/ \(.*\)$/, '');
-  const top = p.ranking.slice(0, 30);
   const hits = (c) => (detail(c).favor_matches || []).map(short);
-  const offProfile = top.filter((c) => !hits(c).length);
   const maxScore = Math.max(0.0001, ...p.ranking.map((c) => detail(c).score || 0));
-  const strip = `<div class="pstrip">
-    <div class="pcells" role="img" aria-label="Top ${top.length}: ${top.length - offProfile.length} match the profile, ${offProfile.length} match nothing in it">${top.map((c) => `<i class="${hits(c).length ? 'm' : 'n'}" title="${esc(`#${c.rank} ${poolTitle(c)} — ${hits(c).length ? hits(c).join(', ') : 'matches nothing in the profile'}`)}"></i>`).join('')}</div>
-    <div>${p.profile.entries.length
-      ? `<b>${top.length - offProfile.length} of the top ${top.length}</b> match the profile${offProfile.length ? `; <b class="warn">${offProfile.length} match nothing in it</b>, so taste alone put them there` : ''}.`
-      : 'The profile is empty, so every score is the taste match alone.'} <span class="muted">${p.ranking_count} candidates${draft && p.edited ? ' · movement is against the deployed ranking' : ''}</span></div></div>`;
   const rows = p.ranking.map((c) => {
     const d = detail(c);
     const h = hits(c);
@@ -2842,13 +2831,14 @@ function poolHtml(name, p, draft) {
     const chips = [...h.slice(0, 3).map((m) => `<span class="mt m">${esc(m)}</span>`), ...(h.length > 3 ? [`<span class="mt">+${h.length - 3}</span>`] : []), ...miss.map((m) => `<span class="mt x">− ${esc(m)}</span>`)].join('') || '<span class="mt n">no match</span>';
     return `<tr${h.length ? '' : ' class="off"'}><td class="num">${c.rank}</td><td>${esc(poolTitle(c))}</td>
       <td class="sc"><span class="sbar" style="width:${Math.round(((d.score || 0) / maxScore) * 100)}%"></span><b>${d.score == null ? '' : num(d.score)}</b></td><td>${chips}</td>${moved ? `<td>${movementHtml(c)}</td>` : ''}
-      <td>${c.audit ? `<details class="why"><summary class="muted">why</summary><div class="muted">${esc(c.audit.verdict)}</div>${nearMissesHtml(c)}</details>` : ''}</td></tr>`;
+      <td>${c.audit ? '<button type="button" class="whybtn" aria-expanded="false">▸ why</button>' : ''}</td></tr>
+    ${c.audit ? `<tr class="whyrow" hidden><td colspan="${moved ? 6 : 5}"><div class="muted">${esc(c.audit.verdict)}</div>${nearMissesHtml(c)}</td></tr>` : ''}`;
   }).join('');
-  const ranking = `<div class="pranking"><table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th>score</th><th>matched</th>${moved ? '<th>moved</th>' : ''}<th></th></tr></thead>
+  const ranking = `<div class="pranking"><table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th>score</th><th>matches profile</th>${moved ? '<th>moved</th>' : ''}<th></th></tr></thead>
       <tbody>${rows || `<tr><td colspan="${moved ? 6 : 5}" class="muted">(nothing ranked)</td></tr>`}</tbody></table>
     <div class="muted">showing ${p.ranking.length} of ${p.ranking_count}</div></div>`;
   const tune = `<aside class="ptune"><details class="tunebox" ${window.matchMedia('(max-width: 900px)').matches ? '' : 'open'}><summary><b>Tune this pool</b> <span class="muted">${p.profile.entries.length} profile entr${p.profile.entries.length === 1 ? 'y' : 'ies'}</span></summary>${profile}${sources}${config}</details></aside>`;
-  return `<section class="poolsec" data-pool="${esc(name)}">${strip}<div class="pbody">${tune}${ranking}</div></section>`;
+  return `<section class="poolsec" data-pool="${esc(name)}"><div class="pbody">${tune}${ranking}</div></section>`;
 }
 
 const whenWords = (sc) => [sc.dates.length ? `dates ${sc.dates.join(', ')}` : '', sc.weekdays.length ? sc.weekdays.join(', ') : ''].filter(Boolean).join(' · ') || 'every day';
@@ -2952,6 +2942,15 @@ function wirePools() {
 // One pool section's controls.
 function wirePoolSec(sec) {
   const pool = sec.dataset.pool;
+  // The reason opens in a full-width row under its pick, so no column moves.
+  sec.addEventListener('click', (e) => {
+    const b = e.target.closest('.whybtn');
+    if (!b) return;
+    const row = b.closest('tr').nextElementSibling;
+    row.hidden = !row.hidden;
+    b.setAttribute('aria-expanded', String(!row.hidden));
+    b.textContent = row.hidden ? '▸ why' : '▾ why';
+  });
   for (const w of sec.querySelectorAll('input.w')) {
     w.addEventListener('change', () => editDraft('update', pool, { index: Number(w.dataset.index), weight: parseFloat(w.value) }));
   }
