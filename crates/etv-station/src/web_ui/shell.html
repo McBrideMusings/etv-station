@@ -107,6 +107,7 @@
   .psched .tag.now, .alist .tag.now { background: var(--accent); color: var(--bg); }
   .phours { margin: 0 0 10px; }
   .pairs { margin: 0 0 10px; }
+  .rtable details.why > summary { cursor: pointer; }
   .pinspect { display: none; }
   @media (max-width: 900px) {
     .pinspect { display: block; margin: 0 0 12px; }
@@ -2797,11 +2798,18 @@ function poolHtml(name, p, draft) {
     <div class="addrow"><select class="kind">${KINDS.map((k) => `<option>${k}</option>`).join('')}</select>
       <span class="searchbox"><input type="text" class="val" placeholder="value (type to search)"><div class="sugg" hidden></div></span>
       <input type="number" class="aw" value="1" step="0.1" title="weight"><button type="button" class="add">Add</button></div>${excluded}</div>`;
-  const rows = p.ranking.map((c) => `<tr><td class="num">${c.rank}</td><td>${esc(poolTitle(c))}</td>
-      <td>${movementHtml(c)}</td><td class="muted">${esc(c.audit ? c.audit.verdict : '')}${nearMissesHtml(c)}</td></tr>`).join('');
+  const moved = draft && p.edited;
+  const rows = p.ranking.map((c) => {
+    const d = (c.audit && c.audit.detail) || {};
+    const hit = (d.favor_matches || []).map((m) => m.replace(/^keywords?: /, '').replace(/ \(.*\)$/, ''));
+    const miss = (d.disfavor_matches || []).map((m) => m.replace(/^keywords?: /, '').replace(/ \(.*\)$/, ''));
+    const matched = [...hit.slice(0, 2), ...(hit.length > 2 ? [`+${hit.length - 2}`] : []), ...miss.map((m) => `− ${m}`)].join(', ');
+    return `<tr><td class="num">${c.rank}</td><td>${esc(poolTitle(c))}</td><td class="num">${d.score == null ? '' : num(d.score)}</td><td>${esc(matched)}</td>${moved ? `<td>${movementHtml(c)}</td>` : ''}
+      <td>${c.audit ? `<details class="why"><summary class="muted">why</summary><div class="muted">${esc(c.audit.verdict)}</div>${nearMissesHtml(c)}</details>` : ''}</td></tr>`;
+  }).join('');
   const ranking = `<div class="pfield wide"><h4>ranking <span class="muted">— from the profile alone: one full pick, no airing history, no exploration${draft && p.edited ? '; movement is against the deployed ranking' : ''}</span></h4>
-    <div class="rank-scroll"><table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th>${draft && p.edited ? 'moved' : ''}</th><th>verdict</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="4" class="muted">(nothing ranked)</td></tr>'}</tbody></table></div>
+    <table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th class="num">score</th><th>matched</th>${moved ? '<th>moved</th>' : ''}<th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="${moved ? 6 : 5}" class="muted">(nothing ranked)</td></tr>`}</tbody></table>
     <div class="muted">showing ${p.ranking.length} of ${p.ranking_count}</div></div>`;
   return `<section class="poolsec" data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}${profile}${ranking}</div></section>`;
 }
@@ -2820,7 +2828,9 @@ function poolAirs(data, name) {
     if (h.now) now = true;
   }
   if (S.anytime.includes(name)) { where.push('any time, when no schedule claims the hour'); if (S.anytime_now) now = true; }
-  return { text: where.length ? where.join('; ') : 'no schedule places it', now };
+  const names = [...new Set(S.list.filter((sc) => sc.hours.some((h) => h.pools.includes(name))).map((sc) => sc.name))];
+  if (S.anytime.includes(name)) names.push('any time');
+  return { text: where.length ? where.join('; ') : 'no schedule places it', short: names.join(', ') || 'no schedule', now };
 }
 
 // The pool picker: what is on air now first, then the channel's own order.
@@ -2831,7 +2841,7 @@ function poolListHtml(data, draft, selected) {
     const p = data.pools[n];
     return `<a data-pool="${esc(n)}" href="${channelHash(poolsCtx.channel, 'pools', null, draft, null, false, null, n)}" ${n === selected ? 'aria-current="true"' : ''}>
       <div>${esc(n)}${air.now ? ' <span class="tag now">on air now</span>' : ''}${p.edited ? ' <span class="tag">edited</span>' : ''}</div>
-      <div class="when">${esc(p.scored ? 'scored' : 'not scored')} · ${esc(air.text)}</div></a>`;
+      <div class="when">${p.scored ? '' : 'not scored · '}${esc(air.short)}</div></a>`;
   }).join('');
 }
 
@@ -2889,7 +2899,7 @@ function drawPools() {
         <select id="copyPool" aria-label="Pool">${data.order.filter((n) => data.pools[n].scored).map((n) => `<option ${edited[0] === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
         <button type="button" id="copyYaml">Copy profile YAML</button><button type="button" id="discard">Discard</button></div>`;
     } else {
-      bar = `<div class="draftbar idle" id="draftbar"><span class="muted">No draft. Your first profile edit starts one; it lives in this tab's URL and changes nothing on disk.</span></div>`;
+      bar = `<div class="draftbar idle" id="draftbar"><span class="muted">Edits here are a draft; nothing is saved to the channel.</span></div>`;
     }
   }
   $('report').innerHTML = `${head}${poolsNotice ? `<div class="notice">${esc(poolsNotice)}</div>` : ''}${bar}
