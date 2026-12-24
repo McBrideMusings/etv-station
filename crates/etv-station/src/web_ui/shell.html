@@ -108,13 +108,38 @@
   .phours { margin: 0 0 10px; }
   .pairs { margin: 0 0 10px; }
   .rtable details.why > summary { cursor: pointer; }
+  .pchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+  .pchip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 16px; color: var(--fg); text-decoration: none; font-size: 13px; background: var(--panel); }
+  .pchip[aria-current="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .pchip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .pchip[aria-current="true"] .dot { background: var(--bg); }
+  .pstrip { padding: 10px 12px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 8px; }
+  .pcells { display: flex; gap: 2px; }
+  .pcells i { flex: 1; max-width: 18px; height: 14px; border-radius: 2px; background: var(--accent); }
+  .pcells i.n { background: #d98e04; }
+  .pstrip .warn { color: #b26a00; }
+  .pbody { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+  .pbody > .ptune { order: 2; position: sticky; top: 8px; }
+  .pbody > .pranking { order: 1; min-width: 0; }
+  .tunebox { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  .tunebox > summary { cursor: pointer; padding: 2px 0 6px; }
+  .tunebox .pfield { margin: 0 0 10px; }
+  .rtable td.sc { position: relative; min-width: 90px; }
+  .rtable .sbar { position: absolute; left: 0; top: 3px; bottom: 3px; background: var(--line); opacity: .7; border-radius: 2px; z-index: 0; }
+  .rtable td.sc b { position: relative; z-index: 1; font-weight: 500; padding-left: 4px; }
+  .rtable tr.off td:nth-child(2) { color: #8a5300; }
+  .mt { display: inline-block; font-size: 11px; padding: 0 6px; margin: 0 3px 2px 0; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); }
+  .mt.m { border-color: var(--accent); color: var(--accent); }
+  .mt.n { border-color: #d98e04; color: #b26a00; }
+  .mt.x { border-color: #c0392b; color: #c0392b; }
   .pinspect { display: none; }
   @media (max-width: 900px) {
     .pinspect { display: block; margin: 0 0 12px; }
     .pinspect select { width: 100%; box-sizing: border-box; min-height: 44px; padding: 0 12px; font-size: 16px; font-weight: 700; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--fg); }
     .pinspect .pinfo { margin-top: 6px; }
-    .audit.pools { grid-template-columns: 1fr; }
-    .audit.pools > #plist, #pdetail > h2, #pdetail > .pairs { display: none; }
+    .poolsview > #plist, #pdetail > h2, #pdetail > .pairs { display: none; }
+    .pbody { grid-template-columns: 1fr; }
+    .pbody > .ptune { position: static; order: 0; }
   }
   #pdetail > h2 { margin: 0 0 2px; }
   .phours > .muted { margin: 2px 0; }
@@ -2799,19 +2824,31 @@ function poolHtml(name, p, draft) {
       <span class="searchbox"><input type="text" class="val" placeholder="value (type to search)"><div class="sugg" hidden></div></span>
       <input type="number" class="aw" value="1" step="0.1" title="weight"><button type="button" class="add">Add</button></div>${excluded}</div>`;
   const moved = draft && p.edited;
+  const detail = (c) => (c.audit && c.audit.detail) || {};
+  const short = (m) => m.replace(/^keywords?: /, '').replace(/ \(.*\)$/, '');
+  const top = p.ranking.slice(0, 30);
+  const hits = (c) => (detail(c).favor_matches || []).map(short);
+  const offProfile = top.filter((c) => !hits(c).length);
+  const maxScore = Math.max(0.0001, ...p.ranking.map((c) => detail(c).score || 0));
+  const strip = `<div class="pstrip">
+    <div class="pcells" role="img" aria-label="Top ${top.length}: ${top.length - offProfile.length} match the profile, ${offProfile.length} match nothing in it">${top.map((c) => `<i class="${hits(c).length ? 'm' : 'n'}" title="${esc(`#${c.rank} ${poolTitle(c)} — ${hits(c).length ? hits(c).join(', ') : 'matches nothing in the profile'}`)}"></i>`).join('')}</div>
+    <div>${p.profile.entries.length
+      ? `<b>${top.length - offProfile.length} of the top ${top.length}</b> match the profile${offProfile.length ? `; <b class="warn">${offProfile.length} match nothing in it</b>, so taste alone put them there` : ''}.`
+      : 'The profile is empty, so every score is the taste match alone.'} <span class="muted">${p.ranking_count} candidates${draft && p.edited ? ' · movement is against the deployed ranking' : ''}</span></div></div>`;
   const rows = p.ranking.map((c) => {
-    const d = (c.audit && c.audit.detail) || {};
-    const hit = (d.favor_matches || []).map((m) => m.replace(/^keywords?: /, '').replace(/ \(.*\)$/, ''));
-    const miss = (d.disfavor_matches || []).map((m) => m.replace(/^keywords?: /, '').replace(/ \(.*\)$/, ''));
-    const matched = [...hit.slice(0, 2), ...(hit.length > 2 ? [`+${hit.length - 2}`] : []), ...miss.map((m) => `− ${m}`)].join(', ');
-    return `<tr><td class="num">${c.rank}</td><td>${esc(poolTitle(c))}</td><td class="num">${d.score == null ? '' : num(d.score)}</td><td>${esc(matched)}</td>${moved ? `<td>${movementHtml(c)}</td>` : ''}
+    const d = detail(c);
+    const h = hits(c);
+    const miss = (d.disfavor_matches || []).map(short);
+    const chips = [...h.slice(0, 3).map((m) => `<span class="mt m">${esc(m)}</span>`), ...(h.length > 3 ? [`<span class="mt">+${h.length - 3}</span>`] : []), ...miss.map((m) => `<span class="mt x">− ${esc(m)}</span>`)].join('') || '<span class="mt n">no match</span>';
+    return `<tr${h.length ? '' : ' class="off"'}><td class="num">${c.rank}</td><td>${esc(poolTitle(c))}</td>
+      <td class="sc"><span class="sbar" style="width:${Math.round(((d.score || 0) / maxScore) * 100)}%"></span><b>${d.score == null ? '' : num(d.score)}</b></td><td>${chips}</td>${moved ? `<td>${movementHtml(c)}</td>` : ''}
       <td>${c.audit ? `<details class="why"><summary class="muted">why</summary><div class="muted">${esc(c.audit.verdict)}</div>${nearMissesHtml(c)}</details>` : ''}</td></tr>`;
   }).join('');
-  const ranking = `<div class="pfield wide"><h4>ranking <span class="muted">— from the profile alone: one full pick, no airing history, no exploration${draft && p.edited ? '; movement is against the deployed ranking' : ''}</span></h4>
-    <table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th class="num">score</th><th>matched</th>${moved ? '<th>moved</th>' : ''}<th></th></tr></thead>
+  const ranking = `<div class="pranking"><table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th>score</th><th>matched</th>${moved ? '<th>moved</th>' : ''}<th></th></tr></thead>
       <tbody>${rows || `<tr><td colspan="${moved ? 6 : 5}" class="muted">(nothing ranked)</td></tr>`}</tbody></table>
     <div class="muted">showing ${p.ranking.length} of ${p.ranking_count}</div></div>`;
-  return `<section class="poolsec" data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}${profile}${ranking}</div></section>`;
+  const tune = `<aside class="ptune"><details class="tunebox" ${window.matchMedia('(max-width: 900px)').matches ? '' : 'open'}><summary><b>Tune this pool</b> <span class="muted">${p.profile.entries.length} profile entr${p.profile.entries.length === 1 ? 'y' : 'ies'}</span></summary>${profile}${sources}${config}</details></aside>`;
+  return `<section class="poolsec" data-pool="${esc(name)}">${strip}<div class="pbody">${tune}${ranking}</div></section>`;
 }
 
 const whenWords = (sc) => [sc.dates.length ? `dates ${sc.dates.join(', ')}` : '', sc.weekdays.length ? sc.weekdays.join(', ') : ''].filter(Boolean).join(' · ') || 'every day';
@@ -2837,12 +2874,7 @@ function poolAirs(data, name) {
 function poolListHtml(data, draft, selected) {
   const rows = data.order.map((n, i) => ({ n, i, air: poolAirs(data, n) }));
   rows.sort((a, b) => Number(b.air.now) - Number(a.air.now) || a.i - b.i);
-  return rows.map(({ n, air }) => {
-    const p = data.pools[n];
-    return `<a data-pool="${esc(n)}" href="${channelHash(poolsCtx.channel, 'pools', null, draft, null, false, null, n)}" ${n === selected ? 'aria-current="true"' : ''}>
-      <div>${esc(n)}${air.now ? ' <span class="tag now">on air now</span>' : ''}${p.edited ? ' <span class="tag">edited</span>' : ''}</div>
-      <div class="when">${p.scored ? '' : 'not scored · '}${esc(air.short)}</div></a>`;
-  }).join('');
+  return rows.map(({ n, air }) => `<a class="pchip" data-pool="${esc(n)}" href="${channelHash(poolsCtx.channel, 'pools', null, draft, null, false, null, n)}" ${n === selected ? 'aria-current="true"' : ''} title="${esc(air.text)}">${air.now ? '<span class="dot" aria-label="on air now"></span>' : ''}${esc(n)}${data.pools[n].edited ? ' <span class="muted">edited</span>' : ''}</a>`).join('');
 }
 
 // Shows one pool in the detail pane and ranks it if it has not been.
@@ -2904,7 +2936,7 @@ function drawPools() {
   }
   $('report').innerHTML = `${head}${poolsNotice ? `<div class="notice">${esc(poolsNotice)}</div>` : ''}${bar}
     <div id="editError" class="error" hidden></div><div id="yamlOut" hidden></div>
-    <div class="pinspect" id="pinspect"></div><div class="audit pools"><nav class="alist" id="plist" aria-label="Pools">${poolListHtml(data, draft, poolsSel)}</nav><div id="pdetail" class="gscripts"></div></div>`;
+    <div class="pinspect" id="pinspect"></div><div class="poolsview"><nav class="pchips" id="plist" aria-label="Pools">${poolListHtml(data, draft, poolsSel)}</nav><div id="pdetail" class="gscripts"></div></div>`;
   poolsNotice = '';
   wirePools();
   if (poolsSel) { drawPoolDetail(); loadPool(poolsSel); }
