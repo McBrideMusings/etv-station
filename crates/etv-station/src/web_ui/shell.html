@@ -2399,7 +2399,6 @@ const enc = encodeURIComponent;
 let poolsCtx = null;     // { channel, draft, data } for the Pools page on screen
 let poolsSeq = 0;        // a newer load supersedes an older one still waiting
 let poolsNotice = '';    // one line shown above the pools after a draft expired
-let accountsLoaded = null;  // GET /api/plex/accounts: the list, or null when Plex is not configured
 
 // A failed request is { error: 'HTTP <status>: <the server's error>', status }; anything else is the body.
 async function apiJson(method, path, body) {
@@ -2451,13 +2450,6 @@ async function loadPools(channel, draft) {
   }
   poolsCtx = { channel, draft: draft || null, data };
   drawPools();
-}
-
-async function loadAccounts() {
-  if (accountsLoaded !== null) return accountsLoaded;
-  const data = await apiJson('GET', '/api/plex/accounts');
-  accountsLoaded = data.error ? [] : data.results;
-  return accountsLoaded;
 }
 
 function kvHtml(v) {
@@ -2606,12 +2598,11 @@ function drawPools() {
   if (anyScored) {
     if (draft) {
       bar = `<div class="draftbar" id="draftbar"><b>Draft</b> <span id="editCount">${data.draft ? data.draft.edits : 0} edit${data.draft && data.draft.edits === 1 ? '' : 's'}</span>
-        <span class="muted">· account ${data.account_id == null ? 'all users' : esc(data.account_id)}</span><span class="spacer"></span>
+        <span class="spacer"></span>
         <select id="copyPool" aria-label="Pool">${data.order.filter((n) => data.pools[n].scored).map((n) => `<option ${edited[0] === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
         <button type="button" id="copyYaml">Copy profile YAML</button><button type="button" id="discard">Discard</button></div>`;
     } else {
-      bar = `<div class="draftbar idle" id="draftbar"><span class="muted">No draft. Your first profile edit starts one; it lives in this tab's URL and changes nothing on disk.</span>
-        <span class="spacer"></span><label for="acctSel">Account</label><select id="acctSel"><option value="">channel default</option></select></div>`;
+      bar = `<div class="draftbar idle" id="draftbar"><span class="muted">No draft. Your first profile edit starts one; it lives in this tab's URL and changes nothing on disk.</span></div>`;
     }
   }
   $('report').innerHTML = `${head}${poolsNotice ? `<div class="notice">${esc(poolsNotice)}</div>` : ''}${bar}
@@ -2620,14 +2611,6 @@ function drawPools() {
     <aside class="rail"><section class="insp" id="insp" hidden></section></aside></div>`;
   poolsNotice = '';
   wirePools();
-  if (anyScored && !draft) populateAccounts();
-}
-
-async function populateAccounts() {
-  const users = await loadAccounts();
-  const sel = $('acctSel');
-  if (!sel) return;
-  for (const u of users) sel.insertAdjacentHTML('beforeend', `<option value="${esc(u.id)}">${esc(u.name)} (${esc(u.id)})</option>`);
 }
 
 function wirePools() {
@@ -2690,11 +2673,10 @@ async function editDraft(op, pool, entry) {
   // The ranking takes seconds; a channel or tab switched meanwhile owns the page, and this answer is dropped.
   const stale = () => seq !== poolsSeq || ctx !== poolsCtx;
   showEditError('');
-  const acct = $('acctSel') && $('acctSel').value;
   setPoolsBusy(true, 'Re-ranking');
   try {
     if (!poolsCtx.draft) {
-      const made = await apiJson('POST', `/api/channels/${enc(channel)}/drafts`, acct ? { account: Number(acct) } : {});
+      const made = await apiJson('POST', `/api/channels/${enc(channel)}/drafts`, {});
       if (stale()) return;
       if (made.error) { setPoolsBusy(false); showEditError(made.error); return; }
       ctx.draft = made.draft;

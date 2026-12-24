@@ -1282,16 +1282,6 @@ pub(super) fn api_health_audio(state: &AppState) -> Result<(u16, Value), String>
     Ok((200, body))
 }
 
-pub(super) fn api_plex_accounts() -> Result<(u16, Value), String> {
-    let env = PlexEnv::from_env().ok_or_else(|| "PLEX_URL/PLEX_TOKEN aren't set".to_string())?;
-    let accounts = fetch_accounts(&env).map_err(|e| format!("fetching plex accounts: {e}"))?;
-    let results: Vec<Value> = accounts
-        .iter()
-        .map(|a| json!({ "id": a.id, "name": a.name }))
-        .collect();
-    Ok((200, json!({ "results": results })))
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::{Reply, dispatch};

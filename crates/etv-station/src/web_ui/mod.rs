@@ -77,7 +77,7 @@ use health::api_health_channels;
 use lineup::api_lineup;
 use pools::{
     PoolState, api_audio_fact, api_draft_discard, api_draft_edit, api_draft_open, api_health_audio,
-    api_plex_accounts, api_pools, api_search_item, api_search_keyword, api_search_tag, draft_yaml,
+    api_pools, api_search_item, api_search_keyword, api_search_tag, draft_yaml,
     scored_channel_count,
 };
 use preview::api_preview;
@@ -490,7 +490,6 @@ fn dispatch(state: &mut AppState, method: &Method, path: &str, query: &str, body
         (Method::Get, "/api/search/keyword") => api_search_keyword(state, query),
         (Method::Get, "/api/search/tag") => api_search_tag(state, query),
         (Method::Get, "/api/search/item") => api_search_item(state, query),
-        (Method::Get, "/api/plex/accounts") => api_plex_accounts(),
         _ => Ok((
             404,
             json!({"error": format!("no route: {} {}", method, path)}),
