@@ -108,6 +108,12 @@
   .phours { margin: 0 0 10px; }
   .phours > .muted { margin: 2px 0; }
   .pwait { padding: 10px 12px; }
+  .findbar { position: relative; max-width: 480px; margin: 8px 0 16px; }
+  .findbar input { width: 100%; box-sizing: border-box; padding: 8px 10px; font-size: 15px; }
+  #findHits { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 4px; margin-top: 4px; }
+  #findHits:empty { display: none; }
+  #findHits a { padding: 6px 10px; color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
+  #findHits a:hover { background: var(--panel); }
   .audit { display: grid; grid-template-columns: minmax(180px, 260px) 1fr; gap: 16px; align-items: start; }
   .audit .alist { display: flex; flex-direction: column; max-height: 75vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px; font-size: 13px; }
   .audit .alist a { padding: 6px 10px; color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); display: block; }
@@ -498,6 +504,7 @@
   <a id="tabEdit" href="#/edit">Edit</a>
   <a id="tabGuide" href="#/guide">Guide</a>
   <a id="tabHealth" href="#/health">Health</a>
+  <a id="tabFind" href="#/find">Find</a>
   <span id="tabWatch" class="soon" aria-disabled="true" title="Watch: the viewer is planned">Watch</span>
 </nav>
 <div id="chBack" class="chback" hidden></div>
@@ -557,7 +564,7 @@ function parseRoute() {
   const [path, qs] = location.hash.replace(/^#/, '').split('?');
   const parts = path.split('/').filter(Boolean);
   const q = new URLSearchParams(qs || '');
-  const tab = ['channels', 'edit', 'guide', 'health'].includes(parts[0]) ? parts[0] : 'channels';
+  const tab = ['channels', 'edit', 'guide', 'health', 'find'].includes(parts[0]) ? parts[0] : 'channels';
   return {
     tab,
     channel: (tab === 'channels' || tab === 'edit') && parts[1] ? decodeURIComponent(parts[1]) : null,
@@ -567,6 +574,7 @@ function parseRoute() {
     layout: q.get('layout') === 'grid' ? 'grid' : 'agenda',
     history: q.get('history') === '1',
     airing: q.get('airing') == null ? null : Number(q.get('airing')),
+    id: q.get('id'),
   };
 }
 // With a draft open the Schedule projects 3 days unless the address names a length: a draft re-simulation is slow.
@@ -826,7 +834,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && switcher
 function markRoute(r) {
   closeSwitcher(false);
   routeWithDraftWindow(r);
-  for (const [id, tab] of [['tabChannels', 'channels'], ['tabEdit', 'edit'], ['tabGuide', 'guide'], ['tabHealth', 'health']]) {
+  for (const [id, tab] of [['tabChannels', 'channels'], ['tabEdit', 'edit'], ['tabGuide', 'guide'], ['tabHealth', 'health'], ['tabFind', 'find']]) {
     if (r.tab === tab) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   $('chipBtn').disabled = !lineup;
@@ -1280,6 +1288,78 @@ function bothClocks(iso, tz) {
   return `${esc(utcOf(new Date(ms).toISOString().slice(0, 16) + 'Z'))} <span class="muted">(${esc(local)})</span>`;
 }
 
+// ---- Find: one title, and every pool on every channel it could be drawn from.
+let findSeq = 0;
+const findLabel = (c) => { const ch = (lineup || []).find((x) => x.channel === c); return ch ? `${ch.number ?? ''} ${ch.display_name || c}`.trim() : c; };
+// Where a pool airs, from the find answer's own `airs` and `anytime`.
+function airsText(p) {
+  const parts = p.airs.map((a) => `${a.schedule} (${[a.dates.length ? `dates ${a.dates.join(', ')}` : '', a.weekdays.length ? a.weekdays.join(', ') : ''].filter(Boolean).join(' · ') || 'every day'}, ${a.range})`);
+  if (p.anytime) parts.push('any time');
+  return parts.length ? parts.join('; ') : 'no schedule places it';
+}
+function whyNot(p) {
+  if (p.verdict === 'not_in_sources') {
+    const src = p.sources ? Object.entries(p.sources).map(([k, v]) => `${k}: ${v}`).join(' · ') : '';
+    return `not in the pool's sources${src ? ` (${src})` : ''}`;
+  }
+  if (p.verdict === 'excluded') return `the pool's profile excludes ${p.reason}`;
+  if (p.verdict === 'not_required') return `the pool's profile requires ${p.reason}`;
+  return `could not be checked: ${p.reason}`;
+}
+async function loadFind(id) {
+  const seq = ++findSeq;
+  document.title = 'etv-station · Find a title';
+  $('state').textContent = '';
+  $('report').classList.remove('loading');
+  $('report').innerHTML = `<div class="gtool"><strong>Find a title</strong></div>
+    <div class="findbar"><input id="findQ" type="search" placeholder="Search the catalog by title" aria-label="Title to find" autocomplete="off"><div id="findHits" role="listbox" aria-label="Matching titles"></div></div><div id="findOut"></div>`;
+  const q = $('findQ');
+  let timer = null;
+  q.addEventListener('input', () => {
+    clearTimeout(timer);
+    const v = q.value.trim();
+    if (v.length < 2) { $('findHits').innerHTML = ''; return; }
+    timer = setTimeout(async () => {
+      const data = await apiJson('GET', `/api/search/item?q=${enc(v)}`);
+      if (q.value.trim() !== v) return;
+      const rows = data.results || [];
+      $('findHits').innerHTML = rows.length
+        ? rows.map((r) => `<a role="option" href="#/find?id=${enc(r.id)}">${esc(r.title)}${r.year ? ` <span class="muted">${esc(r.year)}</span>` : ''}</a>`).join('')
+        : '<div class="muted">No title matches.</div>';
+    }, 250);
+  });
+  const out = $('findOut');
+  if (!id) { out.innerHTML = emptyState('Search for a title', 'Pick one to see every pool on every channel it could be drawn from, and why not where it cannot.', { small: true }); return; }
+  out.innerHTML = reportSkeleton('the pools');
+  let data;
+  try {
+    const res = await fetch(`/api/find?id=${enc(id)}`);
+    data = await res.json();
+    if (!res.ok) data = { error: data.error || `HTTP ${res.status}` };
+  } catch (e) { data = { error: String(e) }; }
+  if (seq !== findSeq) return;
+  if (data.error) { out.innerHTML = `<div class="error">${esc(data.error)}</div>`; return; }
+  const yes = [], no = [];
+  for (const c of data.channels) for (const p of c.pools) (p.verdict === 'in_pool' ? yes : no).push({ ...p, channel: c.channel });
+  const byChannel = (list) => { const m = new Map(); for (const p of list) { if (!m.has(p.channel)) m.set(p.channel, []); m.get(p.channel).push(p); } return [...m]; };
+  const head = `<h2>${esc(data.title)}${data.year ? ` <span class="muted">${esc(data.year)}</span>` : ''}</h2>
+    <p>${yes.length ? `Could be drawn from <b>${yes.length}</b> pool${yes.length === 1 ? '' : 's'} on <b>${byChannel(yes).length}</b> channel${byChannel(yes).length === 1 ? '' : 's'}.` : 'No pool on any channel can draw this title.'}</p>`;
+  const yesHtml = byChannel(yes).map(([c, ps]) => `<section class="psched"><h3><a href="${channelHash(c, 'pools')}">${esc(findLabel(c))}</a></h3>${ps.map((p) => `<div class="phours"><div><code>${esc(p.pool)}</code> <span class="muted">airs: ${esc(airsText(p))}</span></div>
+      ${p.scored ? `<button type="button" class="rankbtn" data-channel="${esc(c)}" data-pool="${esc(p.pool)}">Rank in this pool</button> <span class="rankout muted" role="status"></span>` : '<span class="muted">An unscored pool: every member is eligible, in the pool\'s own order.</span>'}</div>`).join('')}</section>`).join('');
+  const noHtml = no.length ? `<details><summary class="muted">Not drawn from ${no.length} other pool${no.length === 1 ? '' : 's'}</summary>${byChannel(no).map(([c, ps]) => `<section class="psched"><h3>${esc(findLabel(c))}</h3>${ps.map((p) => `<div class="phours muted"><code>${esc(p.pool)}</code>: ${esc(whyNot(p))}</div>`).join('')}</section>`).join('')}</details>` : '';
+  out.innerHTML = head + yesHtml + noHtml;
+  for (const b of out.querySelectorAll('.rankbtn')) {
+    b.addEventListener('click', async () => {
+      const st = b.nextElementSibling;
+      b.disabled = true;
+      st.innerHTML = '<span class="spinner"></span>Ranking this pool, which takes a few seconds…';
+      const r = await apiJson('GET', `/api/find/rank?channel=${enc(b.dataset.channel)}&pool=${enc(b.dataset.pool)}&id=${enc(id)}`);
+      b.disabled = false;
+      st.textContent = r.error ? r.error : r.rank ? `ranked #${r.rank} of ${r.count} by this channel's taste` : `not in the ranking of ${r.count} items`;
+    });
+  }
+}
+
 async function loadHealth() {
   const seq = ++healthSeq;
   const began = Date.now();
@@ -1384,6 +1464,7 @@ async function route() {
   if (r.tab !== 'channels' || !['graphics', 'bumpers'].includes(r.view)) { gSeq++; renderSeq++; }
   if (r.tab === 'guide') { loadSeq++; poolsSeq++; healthSeq++; shown = null; current = null; document.title = 'etv-station · Guide'; $('state').textContent = ''; $('report').classList.remove('loading'); loadGuide(); return; }
   if (r.tab === 'health') { loadSeq++; guideSeq++; poolsSeq++; shown = null; current = null; loadHealth(); return; }
+  if (r.tab === 'find') { loadSeq++; guideSeq++; poolsSeq++; healthSeq++; shown = null; current = null; loadFind(r.id); return; }
   if (!r.channel) return;
   if (r.view === 'pools') { guideSeq++; healthSeq++; shown = null; await loadPools(r.channel, r.draft); return; }
   if (r.view === 'graphics' || r.view === 'bumpers') { loadSeq++; guideSeq++; poolsSeq++; healthSeq++; shown = null; current = null; loadGraphics(r.channel, r.view); return; }

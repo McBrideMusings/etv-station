@@ -133,12 +133,12 @@ impl Drafts {
 
 /// A pool's ranking with no draft: cached until the channel file or the
 /// plugin script changes.
-struct Baseline {
+pub(super) struct Baseline {
     stamp: (SystemTime, SystemTime),
     /// Each ranked item's 1-based place, for every item of the full ranking.
-    places: HashMap<String, usize>,
+    pub(super) places: HashMap<String, usize>,
     ranking: Vec<Value>,
-    count: usize,
+    pub(super) count: usize,
     profile: Value,
 }
 
@@ -182,8 +182,8 @@ pub(super) fn scored_channel_count(station_path: &Path) -> Result<usize, String>
 /// A lineup channel, loaded.
 pub(super) struct Located {
     pub(super) config_path: PathBuf,
-    dir: PathBuf,
-    channel: config::ChannelConfig,
+    pub(super) dir: PathBuf,
+    pub(super) channel: config::ChannelConfig,
     /// The station's IANA time zone: the clock the channel's schedules are read in.
     tz: String,
 }
@@ -254,7 +254,7 @@ fn require(state: &AppState, key: &str) -> Result<Result<Located, (u16, String)>
 }
 
 /// Every pool of the channel, in block order.
-fn pools_of(channel: &config::ChannelConfig) -> Vec<&Pool> {
+pub(super) fn pools_of(channel: &config::ChannelConfig) -> Vec<&Pool> {
     let mut seen = HashSet::new();
     channel
         .rule
@@ -282,7 +282,7 @@ pub(super) fn channel_account_id(channel: &config::ChannelConfig) -> Result<Opti
     }
 }
 
-fn default_account(state: &mut AppState, key: &str, loc: &Located) -> Result<Option<i64>, String> {
+pub(super) fn default_account(state: &mut AppState, key: &str, loc: &Located) -> Result<Option<i64>, String> {
     let stamp = mtime(&loc.config_path);
     if let Some((at, id)) = state.pools.accounts.get(key)
         && *at == stamp
@@ -296,16 +296,16 @@ fn default_account(state: &mut AppState, key: &str, loc: &Located) -> Result<Opt
 
 /// A scorer pool, ready to rank: a working copy, and the plugin script it
 /// scores against.
-struct Scorer {
-    pool: Pool,
-    plugin_path: PathBuf,
-    sources_effective: Option<Vec<(String, String)>>,
+pub(super) struct Scorer {
+    pub(super) pool: Pool,
+    pub(super) plugin_path: PathBuf,
+    pub(super) sources_effective: Option<Vec<(String, String)>>,
 }
 
 /// Resolve which plugin script to score against (the pool's deployed one, or
 /// its namesake in [`Options::plugins_dir`]), and clone the pool so profile
 /// edits never touch the real `channel.yaml`.
-fn build_scorer(state: &AppState, channel_dir: &Path, pool: &Pool) -> Result<Scorer, String> {
+pub(super) fn build_scorer(state: &AppState, channel_dir: &Path, pool: &Pool) -> Result<Scorer, String> {
     let plugin = pool
         .plugin
         .as_ref()
@@ -509,7 +509,7 @@ fn mtime(path: &Path) -> SystemTime {
 
 /// The pool's ranking with its deployed profile, from the cache when the
 /// channel file and plugin are unchanged since it was ranked.
-fn baseline(
+pub(super) fn baseline(
     state: &mut AppState,
     key: &str,
     loc: &Located,
@@ -759,7 +759,7 @@ fn pools_response(
 /// The channel's schedules, highest priority first, each hour range with the pools its slot draws from,
 /// and which schedule and slot are on air now in the station's time zone. `anytime` lists the pools of the
 /// `rule.blocks` that air when no schedule claims the instant.
-fn schedules_json(loc: &Located) -> Value {
+pub(super) fn schedules_json(loc: &Located) -> Value {
     let rule = &loc.channel.rule;
     let names = |block: &crate::config::BlockInclude| -> Vec<String> {
         let mut out: Vec<String> = block.pools.iter().map(|p| p.name.clone()).collect();
@@ -1593,6 +1593,35 @@ mod tests {
             .iter()
             .map(|i| i["id"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    /// Find a title answers for every pool of every channel from the pool's sources, and ranks only on request.
+    #[test]
+    fn find_says_which_pools_could_draw_a_title() {
+        let mut f = fixture();
+        let (_, scored) = call(&mut f.state, Method::Get, "/api/channels/foryou/pools?pool=movies", "");
+        let id = order(&scored)[0].clone();
+        let (status, found) = call(&mut f.state, Method::Get, &format!("/api/find?id={id}"), "");
+        assert_eq!(status, 200, "{found}");
+        let pool = |channel: &str, name: &str| {
+            let c = found["channels"].as_array().unwrap().iter().find(|c| c["channel"] == channel).unwrap();
+            c["pools"].as_array().unwrap().iter().find(|p| p["pool"] == name).unwrap().clone()
+        };
+        let movies = pool("foryou", "movies");
+        assert_eq!(movies["verdict"], "in_pool", "{movies}");
+        assert_eq!(movies["scored"], true, "{movies}");
+        assert_eq!(movies["anytime"], true, "{movies}");
+        assert_eq!(pool("plain", "films")["scored"], false);
+        let (status, rank) = call(
+            &mut f.state,
+            Method::Get,
+            &format!("/api/find/rank?channel=foryou&pool=movies&id={id}"),
+            "",
+        );
+        assert_eq!(status, 200, "{rank}");
+        assert_eq!(rank["rank"], 1, "{rank}");
+        let (status, none) = call(&mut f.state, Method::Get, "/api/find?id=nope", "");
+        assert_eq!(status, 404, "{none}");
     }
 
     #[test]

@@ -1239,7 +1239,7 @@ impl ScoreCache {
     /// and its script reads empty arrays.
     ///
     /// A `keyword` reference resolves against [`Self::explorer`].
-    fn prepare_profile(
+    pub(crate) fn prepare_profile(
         &mut self,
         catalog: &Catalog,
         pool: &crate::config::Pool,

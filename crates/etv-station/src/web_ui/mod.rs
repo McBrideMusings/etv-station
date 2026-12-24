@@ -44,6 +44,7 @@ mod arr;
 mod channel;
 mod chapters;
 mod edit;
+mod find;
 mod entry_file;
 mod graphics;
 mod health;
@@ -490,6 +491,8 @@ fn dispatch(state: &mut AppState, method: &Method, path: &str, query: &str, body
         (Method::Get, "/api/search/keyword") => api_search_keyword(state, query),
         (Method::Get, "/api/search/tag") => api_search_tag(state, query),
         (Method::Get, "/api/search/item") => api_search_item(state, query),
+        (Method::Get, "/api/find") => find::api_find(state, query),
+        (Method::Get, "/api/find/rank") => find::api_find_rank(state, query),
         _ => Ok((
             404,
             json!({"error": format!("no route: {} {}", method, path)}),
