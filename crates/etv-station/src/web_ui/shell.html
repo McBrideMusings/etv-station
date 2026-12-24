@@ -107,6 +107,14 @@
   .psched .tag.now, .alist .tag.now { background: var(--accent); color: var(--bg); }
   .phours { margin: 0 0 10px; }
   .pairs { margin: 0 0 10px; }
+  .pinspect { display: none; }
+  @media (max-width: 900px) {
+    .pinspect { display: block; margin: 0 0 12px; }
+    .pinspect select { width: 100%; box-sizing: border-box; min-height: 44px; padding: 0 12px; font-size: 16px; font-weight: 700; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--fg); }
+    .pinspect .pinfo { margin-top: 6px; }
+    .audit.pools { grid-template-columns: 1fr; }
+    .audit.pools > #plist, #pdetail > h2, #pdetail > .pairs { display: none; }
+  }
   #pdetail > h2 { margin: 0 0 2px; }
   .phours > .muted { margin: 2px 0; }
   .pwait { padding: 10px 12px; }
@@ -2839,10 +2847,21 @@ function selectPool(name) {
   loadPool(name);
 }
 
+// The phone's pool picker and one-line summary above the pool; the desktop shows the list beside the pool instead.
+function poolInspectHtml(data, name, air) {
+  const rows = data.order.map((n, i) => ({ n, i, air: poolAirs(data, n) }));
+  rows.sort((a, b) => Number(b.air.now) - Number(a.air.now) || a.i - b.i);
+  const p = data.pools[name];
+  return `<select id="poolSel" aria-label="Pool">${rows.map(({ n, air: a }) => `<option value="${esc(n)}"${n === name ? ' selected' : ''}>${esc(n)}${a.now ? ' · on air now' : ''}${data.pools[n].edited ? ' · edited' : ''}</option>`).join('')}</select>
+    <div class="pinfo">${air.now ? '<span class="tag now">on air now</span> ' : ''}<span class="tag">${p.scored ? 'scored' : 'not scored'}</span>${p.edited ? ' <span class="tag">edited</span>' : ''}<div class="muted">Airs: ${esc(air.text)}</div></div>`;
+}
+
 function drawPoolDetail() {
   const { data, draft } = poolsCtx;
   const name = poolsSel;
   const air = poolAirs(data, name);
+  $('pinspect').innerHTML = poolInspectHtml(data, name, air);
+  $('poolSel').addEventListener('change', (e) => { location.hash = channelHash(poolsCtx.channel, 'pools', null, poolsCtx.draft, null, false, null, e.target.value); });
   $('pdetail').innerHTML = `<h2>${esc(name)}${air.now ? ' <span class="tag now">on air now</span>' : ''}</h2><div class="muted pairs">Airs: ${esc(air.text)}</div>${poolHtml(name, data.pools[name], draft)}`;
   wirePoolSec($('pdetail').querySelector('.poolsec'));
 }
@@ -2875,7 +2894,7 @@ function drawPools() {
   }
   $('report').innerHTML = `${head}${poolsNotice ? `<div class="notice">${esc(poolsNotice)}</div>` : ''}${bar}
     <div id="editError" class="error" hidden></div><div id="yamlOut" hidden></div>
-    <div class="audit"><nav class="alist" id="plist" aria-label="Pools">${poolListHtml(data, draft, poolsSel)}</nav><div id="pdetail" class="gscripts"></div></div>`;
+    <div class="pinspect" id="pinspect"></div><div class="audit pools"><nav class="alist" id="plist" aria-label="Pools">${poolListHtml(data, draft, poolsSel)}</nav><div id="pdetail" class="gscripts"></div></div>`;
   poolsNotice = '';
   wirePools();
   if (poolsSel) { drawPoolDetail(); loadPool(poolsSel); }
