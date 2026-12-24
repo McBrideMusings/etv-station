@@ -104,10 +104,23 @@
   .psched { margin: 0 0 16px; padding-left: 10px; border-left: 3px solid var(--line); }
   .psched.now { border-left-color: var(--accent); }
   .psched h3 { margin: 0 0 4px; font-size: 15px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-  .psched .tag.now { background: var(--accent); color: var(--bg); }
+  .psched .tag.now, .alist .tag.now { background: var(--accent); color: var(--bg); }
   .phours { margin: 0 0 10px; }
   .phours > .muted { margin: 2px 0; }
   .pwait { padding: 10px 12px; }
+  .audit { display: grid; grid-template-columns: minmax(180px, 260px) 1fr; gap: 16px; align-items: start; }
+  .audit .alist { display: flex; flex-direction: column; max-height: 75vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px; font-size: 13px; }
+  .audit .alist a { padding: 6px 10px; color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); display: block; }
+  .audit .alist a[aria-current="true"] { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .audit .alist .when { color: var(--muted); font-size: 12px; }
+  .audit .alist .dayhd { padding: 4px 10px; background: var(--panel); font-weight: 600; font-size: 12px; position: sticky; top: 0; }
+  .astep { border-left: 3px solid var(--line); margin: 0 0 14px 6px; padding: 0 0 0 14px; position: relative; }
+  .astep::before { content: attr(data-n); position: absolute; left: -13px; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--fg); color: var(--bg); font-size: 12px; display: grid; place-items: center; }
+  .astep h3 { margin: 0 0 2px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  .astep .big { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  .astep ul { margin: 4px 0; padding-left: 18px; }
+  .astep .stage { margin-top: 6px; }
+  @media (max-width: 720px) { .audit { grid-template-columns: 1fr; } .audit .alist { max-height: 30vh; } }
   .empty.sm { margin: 16px auto; } .empty.sm h1 { font-size: 15px; }
   .empty button { margin-top: 8px; }
   /* The empty channel view while its first load runs: grey blocks where the stats and the schedule rows will be. */
@@ -506,11 +519,12 @@
         <a id="subBumpers" href="#">Bumpers</a>
         <a id="subPreview" href="#">Preview</a>
         <a id="subPools" href="#">Pools</a>
+        <a id="subAudit" href="#">Audit</a>
         <a id="subGraphics" href="#">Graphics</a>
       </nav>
       <select id="viewSelect" aria-label="Channel view">
         <option value="schedule">Schedule</option><option value="blocks">Blocks</option><option value="bumpers">Bumpers</option>
-        <option value="preview">Preview</option><option value="pools">Pools</option><option value="graphics">Graphics</option>
+        <option value="preview">Preview</option><option value="pools">Pools</option><option value="audit">Audit</option><option value="graphics">Graphics</option>
       </select>
       <a id="editLink" href="#">Edit this channel</a>
       <span class="spacer"></span>
@@ -547,11 +561,12 @@ function parseRoute() {
   return {
     tab,
     channel: (tab === 'channels' || tab === 'edit') && parts[1] ? decodeURIComponent(parts[1]) : null,
-    view: ['blocks', 'bumpers', 'preview', 'pools', 'graphics'].includes(parts[2]) ? parts[2] : 'schedule',
+    view: ['blocks', 'bumpers', 'preview', 'pools', 'audit', 'graphics'].includes(parts[2]) ? parts[2] : 'schedule',
     project: ['1d', '3d', '7d', '14d'].includes(q.get('project')) ? q.get('project') : null,
     draft: q.get('draft'),
     layout: q.get('layout') === 'grid' ? 'grid' : 'agenda',
     history: q.get('history') === '1',
+    airing: q.get('airing') == null ? null : Number(q.get('airing')),
   };
 }
 // With a draft open the Schedule projects 3 days unless the address names a length: a draft re-simulation is slow.
@@ -560,8 +575,9 @@ function routeWithDraftWindow(r) {
   return r;
 }
 function editHash(channel) { return channel ? `#/edit/${encodeURIComponent(channel)}` : '#/edit'; }
-function channelHash(channel, view, project, draft, layout, history) {
+function channelHash(channel, view, project, draft, layout, history, airing) {
   const q = [];
+  if (view === 'audit' && airing != null) q.push(`airing=${airing}`);
   if (layout === 'grid' && (!view || view === 'schedule')) q.push('layout=grid');
   if (history && (!view || view === 'schedule')) q.push('history=1');
   if (project && view !== 'pools') q.push(`project=${project}`);
@@ -732,6 +748,7 @@ function setControls(project, busy) {
 function draw(view) {
   if (view === 'blocks') renderBlocks(current);
   else if (view === 'preview') renderPreview(current);
+  else if (view === 'audit') renderAudit(current, parseRoute().airing);
   else render(current);
 }
 
@@ -836,7 +853,7 @@ function markRoute(r) {
     if (sel) sel.scrollIntoView({ block: 'nearest' });
     return;
   }
-  for (const [id, view] of [['subSchedule', 'schedule'], ['subBlocks', 'blocks'], ['subBumpers', 'bumpers'], ['subPreview', 'preview'], ['subPools', 'pools'], ['subGraphics', 'graphics']]) {
+  for (const [id, view] of [['subSchedule', 'schedule'], ['subBlocks', 'blocks'], ['subBumpers', 'bumpers'], ['subPreview', 'preview'], ['subPools', 'pools'], ['subAudit', 'audit'], ['subGraphics', 'graphics']]) {
     $(id).href = channelHash(r.channel, view, project, r.draft, r.layout, r.history);
     if (r.view === view) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
@@ -1519,6 +1536,65 @@ function subline(a) {
   const se = a.season != null && a.episode != null
     ? `S${String(a.season).padStart(2, '0')}E${String(a.episode).padStart(2, '0')}` : '';
   return [se, a.title].filter(Boolean).join(' · ');
+}
+
+// Channels › Audit: walks one airing backwards: what is on, which schedule put it there, which block and pool it came
+// from, and what the pool passed over. Every fact comes from the review's own audit trail, so nothing is recomputed.
+function renderAudit(d, idx) {
+  document.title = `etv-station · ${d.number} ${d.display_name || d.name} · Audit`;
+  const tz = d.tz;
+  const nowS = Date.now() / 1000;
+  const list = d.airings.filter((a) => !a.projected).length ? d.airings.filter((a) => !a.projected) : d.airings;
+  let a = list.find((x) => x.index === idx);
+  const onNow = list.find((x) => x.start <= nowS && nowS < x.start + x.duration_secs);
+  if (!a) a = onNow || list.find((x) => x.start >= nowS) || list[0];
+  const head = `<header class="mast"><div class="bug">${esc(d.number)}</div><div><h1>${esc(d.display_name || d.name)}</h1>
+      <div class="sub">Audit · ${esc(d.span.label)} (${esc(tz)}) · ${esc(d.config_path)}</div></div></header>`;
+  if (!a) { $('report').innerHTML = head + emptyState('No published playout to audit yet', 'The audit walks one airing back to the schedule and pool that chose it, and this channel has no airings in this span.', { small: true }); return; }
+  const r = parseRoute();
+  let lastDay = '';
+  const picker = list.map((x) => {
+    const day = dayOf(x.start, tz);
+    const hd = day !== lastDay ? `<div class="dayhd">${esc(day)}</div>` : '';
+    lastDay = day;
+    const live = x === onNow;
+    return `${hd}<a href="${channelHash(d.channel, 'audit', r.project, null, null, false, x.index)}" ${x === a ? 'aria-current="true"' : ''}>
+      <div>${esc(headline(x))}${live ? ' <span class="tag now">on now</span>' : ''}</div><div class="when">${esc(timeOf(x.start, tz))} · ${esc(x.pool || '')}</div></a>`;
+  }).join('');
+  const trail = Array.isArray(a.audit) ? a.audit : [];
+  const poolStage = trail.find((s) => s.stage === 'pool');
+  const selStage = trail.find((s) => s.stage === 'select');
+  const block = (d.blocks || []).find((b) => a.slot && (b.placed || []).some((p) => p.startsWith(`${a.slot}:`)))
+    || (d.blocks || []).find((b) => !(b.placed || []).length && (b.pools || []).includes(a.pool))
+    || (d.blocks || []).find((b) => (b.pools || []).includes(a.pool));
+  const step = block && (block.steps || []).find((st) => st.pool === a.pool);
+  const label = (id) => d.titles[id] || (d.airings.find((x) => x.id === id) || {}).label || id;
+  const steps = [];
+  steps.push(['On air', `${esc(headline(a))}${subline(a) ? ` <span class="muted">${esc(subline(a))}</span>` : ''}`,
+    `<div class="muted">${esc(dayOf(a.start, tz))} ${esc(timeOf(a.start, tz))}–${esc(timeOf(a.start + a.duration_secs, tz))} · ${Math.round(a.duration_secs / 60)} min${a.repeat_of != null ? ' · a repeat' : ''}</div>`]);
+  steps.push(['Which schedule put it there',
+    a.schedule ? `The “${esc(a.schedule)}” schedule` : 'No schedule: the any-time block',
+    a.schedule
+      ? `<div class="muted">It placed the slot “${esc(a.slot || '')}”${block && (block.placed || []).length ? `: ${esc(block.placed.join('; '))}` : ''}. A schedule that matches the date and hour replaces the any-time block.</div>`
+      : '<div class="muted">No schedule matched this hour, so the any-time block ran.</div>']);
+  steps.push(['Which block it came from',
+    block ? esc(block.name) : 'No block found',
+    block ? `<div class="muted">${(block.steps || []).length} step${(block.steps || []).length === 1 ? '' : 's'}${(block.steps || []).length ? ':' : ''}</div><ul>${(block.steps || []).map((st) => `<li${st.pool === a.pool ? ' style="font-weight:600"' : ''}>take ${st.take[0] === st.take[1] ? st.take[0] : `${st.take[0]}–${st.take[1]}`} from <code>${esc(st.pool)}</code>${st.chance < 1 ? `, ${Math.round(st.chance * 100)}% of the time` : ''}${st.pool === a.pool ? ' ← this airing' : ''}</li>`).join('')}</ul>` : '']);
+  const rk = a.ranking;
+  const poolFacts = [];
+  if (poolStage && poolStage.guide) poolFacts.push(`<div>${esc(poolStage.guide)}</div>`);
+  if (poolStage && poolStage.verdict) poolFacts.push(`<div class="muted">${esc(poolStage.verdict)}</div>`);
+  if (selStage && selStage.detail && selStage.detail.list_length != null) poolFacts.push(`<div class="muted">Position ${selStage.detail.list_position} of a ${selStage.detail.list_length}-item list the pool walks in order.</div>`);
+  steps.push(['Which pool it was drawn from', `<code>${esc(a.pool || 'none')}</code>${rk && rk.rank != null ? ` · picked #${rk.rank}${rk.score_rank != null && rk.score_rank !== rk.rank ? ` (the draw started from #${rk.score_rank} by score)` : ''}` : ''}`,
+    poolFacts.join('') || '<div class="muted">No pool record was kept for this airing.</div>']);
+  const nm = poolStage && poolStage.detail && Array.isArray(poolStage.detail.near_misses) ? poolStage.detail.near_misses : [];
+  steps.push(['Considered and passed over', nm.length ? `${nm.length} item${nm.length === 1 ? '' : 's'} ranked close and lost` : 'Nothing recorded as passed over',
+    nm.length ? `<ul>${nm.map((m) => `<li>${esc(label(m.id))} <span class="muted">(${esc(num(m.score))}) · ${esc(m.reason)}</span></li>`).join('')}</ul>` : '<div class="muted">The pool did not record near misses for this pick.</div>']);
+  const body = steps.map(([k, big, more], i) => `<section class="astep" data-n="${i + 1}"><h3>${esc(k)}</h3><div class="big">${big}</div>${more}</section>`).join('');
+  const raw = trail.length ? `<details><summary class="muted">The raw audit trail (${trail.length} stage${trail.length === 1 ? '' : 's'})</summary>${trail.map((s) => stageHTML(d, s)).join('')}</details>` : '';
+  $('report').innerHTML = `${head}<div class="audit"><nav class="alist" aria-label="Airings">${picker}</nav><div>${body}${raw}</div></div>`;
+  const cur = $('report').querySelector('.alist [aria-current="true"]');
+  if (cur) cur.scrollIntoView({ block: 'nearest' });
 }
 
 // What each input of a projection's cache key is called on the page.
