@@ -106,6 +106,8 @@
   .psched h3 { margin: 0 0 4px; font-size: 15px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .psched .tag.now, .alist .tag.now { background: var(--accent); color: var(--bg); }
   .phours { margin: 0 0 10px; }
+  .pairs { margin: 0 0 10px; }
+  #pdetail > h2 { margin: 0 0 2px; }
   .phours > .muted { margin: 2px 0; }
   .pwait { padding: 10px 12px; }
   .findbar { position: relative; max-width: 480px; margin: 8px 0 16px; }
@@ -360,7 +362,7 @@
   .draftbar .spacer { flex: 1; }
   select, input[type=text] { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 2px 6px; }
   .poolsec { border: 1px solid var(--line); border-radius: 3px; margin-bottom: 10px; }
-  .poolsec > summary { cursor: pointer; padding: 6px 10px; background: var(--panel); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+  .poolsec > .phead { padding: 6px 10px; background: var(--panel); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
   .pgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px 20px; padding: 8px 10px 10px; }
   .pfield { min-width: 0; }
   .pfield.wide { grid-column: 1 / -1; }
@@ -575,6 +577,7 @@ function parseRoute() {
     history: q.get('history') === '1',
     airing: q.get('airing') == null ? null : Number(q.get('airing')),
     id: q.get('id'),
+    pool: q.get('pool'),
   };
 }
 // With a draft open the Schedule projects 3 days unless the address names a length: a draft re-simulation is slow.
@@ -583,8 +586,9 @@ function routeWithDraftWindow(r) {
   return r;
 }
 function editHash(channel) { return channel ? `#/edit/${encodeURIComponent(channel)}` : '#/edit'; }
-function channelHash(channel, view, project, draft, layout, history, airing) {
+function channelHash(channel, view, project, draft, layout, history, airing, pool) {
   const q = [];
+  if (view === 'pools' && pool) q.push(`pool=${encodeURIComponent(pool)}`);
   if (view === 'audit' && airing != null) q.push(`airing=${airing}`);
   if (layout === 'grid' && (!view || view === 'schedule')) q.push('layout=grid');
   if (history && (!view || view === 'schedule')) q.push('history=1');
@@ -1466,7 +1470,13 @@ async function route() {
   if (r.tab === 'health') { loadSeq++; guideSeq++; poolsSeq++; shown = null; current = null; loadHealth(); return; }
   if (r.tab === 'find') { loadSeq++; guideSeq++; poolsSeq++; healthSeq++; shown = null; current = null; loadFind(r.id); return; }
   if (!r.channel) return;
-  if (r.view === 'pools') { guideSeq++; healthSeq++; shown = null; await loadPools(r.channel, r.draft); return; }
+  if (r.view === 'pools') {
+    guideSeq++; healthSeq++; shown = null;
+    // Picking another pool on the page already open only swaps the detail pane.
+    if (poolsCtx && $('pdetail') && poolsCtx.channel === r.channel && poolsCtx.draft === (r.draft || null)) { selectPool(r.pool); return; }
+    await loadPools(r.channel, r.draft, r.pool);
+    return;
+  }
   if (r.view === 'graphics' || r.view === 'bumpers') { loadSeq++; guideSeq++; poolsSeq++; healthSeq++; shown = null; current = null; loadGraphics(r.channel, r.view); return; }
   guideSeq++; poolsSeq++; healthSeq++;
   const key = `${r.channel}|${r.project}|${r.view === 'schedule' ? r.draft || '' : ''}`;
@@ -2564,7 +2574,7 @@ const enc = encodeURIComponent;
 let poolsCtx = null;     // { channel, draft, data } for the Pools page on screen
 let poolsSeq = 0;        // a newer load supersedes an older one still waiting
 let poolsNotice = '';
-const poolsOpen = new Set();      // pools the person has open: each is ranked when opened, and kept open across redraws
+let poolsSel = null;              // the pool shown in the detail pane
 const poolsLoading = new Set();   // pools whose ranking is in flight    // one line shown above the pools after a draft expired
 
 // A failed request is { error: 'HTTP <status>: <the server's error>', status }; anything else is the body.
@@ -2599,7 +2609,7 @@ function setPoolsBusy(on, what) {
   const timer = setInterval(() => { if (!$('report').classList.contains('loading')) clearInterval(timer); else paint(); }, 1000);
 }
 
-async function loadPools(channel, draft) {
+async function loadPools(channel, draft, wanted) {
   const seq = ++poolsSeq;
   loadSeq++;   // a schedule poll still running for the old view stops
   guideSeq++;
@@ -2616,12 +2626,10 @@ async function loadPools(channel, draft) {
     return;
   }
   poolsCtx = { channel, draft: draft || null, data };
-  poolsOpen.clear();
   poolsLoading.clear();
-  // What is on air now opens first; a draft's edited pools open too.
-  for (const sc of (data.schedules && data.schedules.list) || []) for (const h of sc.hours) if (h.now) h.pools.forEach((n) => poolsOpen.add(n));
-  if (data.schedules && data.schedules.anytime_now) data.schedules.anytime.forEach((n) => poolsOpen.add(n));
-  for (const n of data.order || []) if (data.pools[n].edited) poolsOpen.add(n);
+  // The address names the pool; without one the first pool on air now, else the channel's first.
+  const order = data.order || [];
+  poolsSel = order.includes(wanted) ? wanted : (order.find((n) => poolAirs(data, n).now) || order[0] || null);
   drawPools();
 }
 
@@ -2651,7 +2659,7 @@ async function loadPool(name) {
   ctx.data.pools[name] = data.error ? { ...ctx.data.pools[name], ranked: true, error: data.error } : data.pools[name];
   for (const old of document.querySelectorAll(`.poolsec[data-pool="${CSS.escape(name)}"]`)) {
     const tpl = document.createElement('template');
-    tpl.innerHTML = poolHtml(name, ctx.data.pools[name], ctx.draft, poolsOpen.has(name));
+    tpl.innerHTML = poolHtml(name, ctx.data.pools[name], ctx.draft);
     const fresh = tpl.content.firstElementChild;
     old.replaceWith(fresh);
     wirePoolSec(fresh);
@@ -2754,20 +2762,20 @@ document.addEventListener('keydown', (e) => {
   if (row.classList.contains('showrow')) toggleShow(row); else selectMember(row);
 });
 
-function poolHtml(name, p, draft, openIt) {
+function poolHtml(name, p, draft) {
   if (!p.ranked) {
-    return `<details class="poolsec"${openIt ? ' open' : ''} data-pool="${esc(name)}"><summary><b>${esc(name)}</b> <span class="tag">${p.scored ? 'scored by plugin' : 'not scored'}</span>
-      <span class="muted">${p.edited ? 'edited in this draft · ' : ''}opens to rank</span></summary>
-      <div class="pwait muted" role="status">${poolsLoading.has(name) ? waitHtml(name, 0) : 'Ranking starts when this opens.'}</div></details>`;
+    return `<section class="poolsec" data-pool="${esc(name)}"><div class="phead"><span class="tag">${p.scored ? 'scored by plugin' : 'not scored'}</span>
+      <span class="muted">${p.edited ? 'edited in this draft' : ''}</span></div>
+      <div class="pwait muted" role="status">${poolsLoading.has(name) ? waitHtml(name, 0) : 'Ranking starts when this pool is picked.'}</div></section>`;
   }
-  const head = `<summary><b>${esc(name)}</b> <span class="tag">${p.scored ? 'scored by plugin' : 'not scored'}</span>
+  const head = `<div class="phead"><span class="tag">${p.scored ? 'scored by plugin' : 'not scored'}</span>
     ${p.scored ? `<span class="muted">${p.ranking_count} ranked${p.edited ? ' · edited in this draft' : ''}</span>`
-      : 'member_count' in p ? `<span class="muted num">${p.member_count} items · ${hours(p.member_runtime_ms)}</span>` : ''}</summary>`;
+      : 'member_count' in p ? `<span class="muted num">${p.member_count} items · ${hours(p.member_runtime_ms)}</span>` : ''}</div>`;
   const sources = `<div class="pfield"><h4>sources${p.scored && !p.sources_authored ? ' <span class="muted">(the plugin\'s own default)</span>' : ''}</h4>${kvHtml(p.sources)}</div>`;
   const config = `<div class="pfield"><h4>config${p.config_authored ? '' : ' <span class="muted">(none written)</span>'}</h4>${p.config_authored ? kvHtml(p.config) : ''}</div>`;
-  if (!p.scored) return `<details class="poolsec"${openIt ? " open" : ""} data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}${membersHtml(name, p)}</div>${p.error ? `<div class="error">${esc(p.error)}</div>` : ''}</details>`;
-  if (p.error) return `<details class="poolsec"${openIt ? " open" : ""} data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}</div>
-    <div class="error">${esc(p.error)}</div></details>`;
+  if (!p.scored) return `<section class="poolsec" data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}${membersHtml(name, p)}</div>${p.error ? `<div class="error">${esc(p.error)}</div>` : ''}</section>`;
+  if (p.error) return `<section class="poolsec" data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}</div>
+    <div class="error">${esc(p.error)}</div></section>`;
 
   const entries = p.profile.entries.map((e) => `<tr>
       <td><input type="number" step="0.1" class="w" value="${esc(e.weight)}" data-index="${e.index ?? ''}" ${e.index == null ? 'disabled title="from a profile file"' : ''}></td>
@@ -2787,25 +2795,56 @@ function poolHtml(name, p, draft, openIt) {
     <div class="rank-scroll"><table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th>${draft && p.edited ? 'moved' : ''}</th><th>verdict</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="4" class="muted">(nothing ranked)</td></tr>'}</tbody></table></div>
     <div class="muted">showing ${p.ranking.length} of ${p.ranking_count}</div></div>`;
-  return `<details class="poolsec"${openIt ? " open" : ""} data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}${profile}${ranking}</div></details>`;
+  return `<section class="poolsec" data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}${profile}${ranking}</div></section>`;
 }
 
 const whenWords = (sc) => [sc.dates.length ? `dates ${sc.dates.join(', ')}` : '', sc.weekdays.length ? sc.weekdays.join(', ') : ''].filter(Boolean).join(' · ') || 'every day';
 
-// Pools grouped under the schedule that places them, the one on air now first and marked; pools no schedule places come last.
-function schedulesHtml(data, draft) {
-  if (!data.order.length) return '<p class="muted">This channel has no pools.</p>';
-  const S = data.schedules;
-  const placed = new Set();
-  const pool = (n) => { placed.add(n); return data.pools[n] ? poolHtml(n, data.pools[n], draft, poolsOpen.has(n)) : ''; };
-  const now = (on) => (on ? '<span class="tag now">on air now</span>' : '');
-  const groups = S.list.map((sc) => ({ now: sc.now, html: `<section class="psched${sc.now ? ' now' : ''}"><h3>${esc(sc.name)} ${now(sc.now)} <span class="muted">${esc(whenWords(sc))}</span></h3>
-    ${sc.hours.map((h) => `<div class="phours"><div class="muted">${esc(h.range)} · ${esc(h.slot)}${h.now ? ' · airing now' : ''}</div>${h.pools.map(pool).join('') || '<div class="muted">No pool in this slot.</div>'}</div>`).join('')}</section>` }));
-  if (S.anytime.length) groups.push({ now: S.anytime_now, html: `<section class="psched${S.anytime_now ? ' now' : ''}"><h3>Any time ${now(S.anytime_now)} <span class="muted">when no schedule claims the hour</span></h3>${S.anytime.map(pool).join('')}</section>` });
-  groups.sort((a, b) => Number(b.now) - Number(a.now));
-  const rest = data.order.filter((n) => !placed.has(n) && !S.list.some((sc) => sc.hours.some((h) => h.pools.includes(n))) && !S.anytime.includes(n));
-  const loose = rest.length ? `<section class="psched"><h3>Not placed by any schedule</h3>${rest.map(pool).join('')}</section>` : '';
-  return groups.map((g) => g.html).join('') + loose;
+// Where a pool airs, read from the schedules the pools answer carries: each schedule hour range whose slot draws from it,
+// and whether the any-time blocks do. `now` is true when the pool is on air this minute.
+function poolAirs(data, name) {
+  const S = data.schedules || { list: [], anytime: [] };
+  const where = [];
+  let now = false;
+  for (const sc of S.list) for (const h of sc.hours) {
+    if (!h.pools.includes(name)) continue;
+    where.push(`${sc.name} (${whenWords(sc)}, ${h.range})`);
+    if (h.now) now = true;
+  }
+  if (S.anytime.includes(name)) { where.push('any time, when no schedule claims the hour'); if (S.anytime_now) now = true; }
+  return { text: where.length ? where.join('; ') : 'no schedule places it', now };
+}
+
+// The pool picker: what is on air now first, then the channel's own order.
+function poolListHtml(data, draft, selected) {
+  const rows = data.order.map((n, i) => ({ n, i, air: poolAirs(data, n) }));
+  rows.sort((a, b) => Number(b.air.now) - Number(a.air.now) || a.i - b.i);
+  return rows.map(({ n, air }) => {
+    const p = data.pools[n];
+    return `<a data-pool="${esc(n)}" href="${channelHash(poolsCtx.channel, 'pools', null, draft, null, false, null, n)}" ${n === selected ? 'aria-current="true"' : ''}>
+      <div>${esc(n)}${air.now ? ' <span class="tag now">on air now</span>' : ''}${p.edited ? ' <span class="tag">edited</span>' : ''}</div>
+      <div class="when">${esc(p.scored ? 'scored' : 'not scored')} · ${esc(air.text)}</div></a>`;
+  }).join('');
+}
+
+// Shows one pool in the detail pane and ranks it if it has not been.
+function selectPool(name) {
+  const ctx = poolsCtx;
+  if (!ctx || !ctx.data.pools[name]) return;
+  poolsSel = name;
+  for (const a of document.querySelectorAll('#plist a')) {
+    if (a.dataset.pool === name) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+  }
+  drawPoolDetail();
+  loadPool(name);
+}
+
+function drawPoolDetail() {
+  const { data, draft } = poolsCtx;
+  const name = poolsSel;
+  const air = poolAirs(data, name);
+  $('pdetail').innerHTML = `<h2>${esc(name)}${air.now ? ' <span class="tag now">on air now</span>' : ''}</h2><div class="muted pairs">Airs: ${esc(air.text)}</div>${poolHtml(name, data.pools[name], draft)}`;
+  wirePoolSec($('pdetail').querySelector('.poolsec'));
 }
 
 function drawPools() {
@@ -2836,25 +2875,22 @@ function drawPools() {
   }
   $('report').innerHTML = `${head}${poolsNotice ? `<div class="notice">${esc(poolsNotice)}</div>` : ''}${bar}
     <div id="editError" class="error" hidden></div><div id="yamlOut" hidden></div>
-    <div class="layout"><div class="gscripts">${schedulesHtml(data, draft)}</div>
-    <aside class="rail"><section class="insp" id="insp" hidden></section></aside></div>`;
+    <div class="audit"><nav class="alist" id="plist" aria-label="Pools">${poolListHtml(data, draft, poolsSel)}</nav><div id="pdetail" class="gscripts"></div></div>`;
   poolsNotice = '';
   wirePools();
-  for (const n of poolsOpen) loadPool(n);
+  if (poolsSel) { drawPoolDetail(); loadPool(poolsSel); }
 }
 
 function wirePools() {
-  for (const sec of document.querySelectorAll('.poolsec')) wirePoolSec(sec);
   const copy = $('copyYaml');
   if (copy) copy.addEventListener('click', copyYaml);
   const discard = $('discard');
   if (discard) discard.addEventListener('click', discardDraft);
 }
 
-// One pool section's controls. Opening it ranks the pool; closing it only remembers that.
+// One pool section's controls.
 function wirePoolSec(sec) {
   const pool = sec.dataset.pool;
-  sec.addEventListener('toggle', () => { if (sec.open) { poolsOpen.add(pool); loadPool(pool); } else poolsOpen.delete(pool); });
   for (const w of sec.querySelectorAll('input.w')) {
     w.addEventListener('change', () => editDraft('update', pool, { index: Number(w.dataset.index), weight: parseFloat(w.value) }));
   }
@@ -2915,7 +2951,7 @@ async function editDraft(op, pool, entry) {
       if (made.error) { setPoolsBusy(false); showEditError(made.error); return; }
       ctx.draft = made.draft;
       // The draft id goes in the URL without a navigation, so this tab keeps it across a reload.
-      history.replaceState(null, '', channelHash(channel, 'pools', null, made.draft));
+      history.replaceState(null, '', channelHash(channel, 'pools', null, made.draft, null, false, null, poolsSel));
       markRoute(parseRoute());
     }
     const data = await apiJson('POST', `/api/channels/${enc(channel)}/drafts/${enc(ctx.draft)}/edits`, { op, pool, entry });
@@ -2936,7 +2972,7 @@ async function editDraft(op, pool, entry) {
     for (const n of data.order) if (data.pools[n].ranked || !ctx.data.pools[n]) ctx.data.pools[n] = data.pools[n];
     ctx.data.draft = data.draft;
     ctx.data.account_id = data.account_id;
-    poolsOpen.add(pool);
+    poolsSel = pool;
     drawPools();
   } catch (e) {
     setPoolsBusy(false);

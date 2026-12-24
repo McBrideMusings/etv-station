@@ -12,4 +12,6 @@ description: "etv-station: how to verify it works (the daemon booted locally aga
 
 - **UI words** — in this repo a request about the "dashboard", a "channel view" or the "channel selector" means the web dashboard, `crates/etv-station/src/web_ui/shell.html` (the lineup rail, the phone's channel sheet, the Channels views). Another app's page, an IPTV player included, is that app's own request: ask before touching it.
 
+- **Pools is where a pool is configured** — Channels › Pools is a list of the channel's pools beside one pool shown at a time, and the person uses it to change that pool (profile keywords and genres, sources, config), not only to read it. A change to this page is judged by whether it makes editing one pool easier; a long page of every pool open at once is the wrong shape.
+
 The scripts these sections call live in `tools/`.
