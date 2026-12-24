@@ -99,6 +99,9 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   #report { transition: opacity .15s ease; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
   #report.loading { opacity: .35; pointer-events: none; }
+  #report.loading:has(> .rskel) { opacity: 1; }
+  .empty.sm { margin: 16px auto; } .empty.sm h1 { font-size: 15px; }
+  .empty button { margin-top: 8px; }
   /* The empty channel view while its first load runs: grey blocks where the stats and the schedule rows will be. */
   .rskel { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; animation: skpulse 1.2s ease-in-out infinite; }
   .rskel i { display: block; border-radius: 4px; background: var(--line); }
@@ -567,6 +570,11 @@ const dayOf = (ts, tz) => fmt(ts, tz, { weekday: 'short', month: 'short', day: '
 const seedLabel = (seed) => (seed == null ? 'none' : typeof seed === 'object' ? `rotates every ${seed.rotate}` : String(seed));
 const days1 = (d) => (Math.round(d * 10) / 10).toFixed(1);
 const hourLabel = (h) => (h === 0 ? '12a' : h < 12 ? h + 'a' : h === 12 ? '12p' : (h - 12) + 'p');
+
+// What a page shows when there is nothing to list: what is missing, then what to do about it. `action` is a button's label.
+function emptyState(title, text, { action = '', small = false } = {}) {
+  return `<div class="empty${small ? ' sm' : ''}"><h1>${esc(title)}</h1><p class="muted">${esc(text)}</p>${action ? `<button type="button">${esc(action)}</button>` : ''}</div>`;
+}
 
 // The empty channel view while it loads. The next draw replaces it.
 function reportSkeleton() {
@@ -1191,7 +1199,7 @@ function paintProfiles(d) {
   const panel = $('eprof');
   if (!panel) return;
   if (d.error) { panel.innerHTML = `<h2>Taste profiles</h2><div class="muted">The text does not parse, so the profiles cannot be read: ${esc(d.error)}</div>`; return; }
-  if (!d.pools.length) { panel.innerHTML = '<h2>Taste profiles</h2><div class="muted">No pool in this file is scored by a plugin.</div>'; return; }
+  if (!d.pools.length) { panel.innerHTML = `<h2>Taste profiles</h2>${emptyState('No scored pools', 'No pool in this file is scored by a plugin, so there is no taste profile to edit.', { small: true })}`; return; }
   panel.innerHTML = `<h2>Taste profiles</h2>` + d.pools.map((p) => `<div class="pool" data-pool="${esc(p.name)}"><b>${esc(p.name)}</b>
     ${p.entries.map((en, i) => {
       const { weight, exclude, require, ...ref } = en;
@@ -1253,7 +1261,7 @@ async function loadHealth() {
   document.title = 'etv-station · Health';
   $('state').textContent = '';
   $('report').classList.remove('loading');
-  $('report').innerHTML = `<div class="gtool"><strong>Health</strong></div><div id="hstate"></div>`;
+  $('report').innerHTML = `<div class="gtool"><strong>Health</strong></div><div id="hstate"></div>${reportSkeleton()}`;
   const tick = () => { if ($('hstate')) $('hstate').innerHTML = `<span class="spinner"></span>Reading channel health… (${Math.round((Date.now() - began) / 1000)}s)`; };
   tick();
   const timer = setInterval(tick, 1000);
@@ -1304,6 +1312,7 @@ function drawHealth(d) {
   const expected = d.expected && d.expected.encoder
     ? `<p class="muted">Expected encoder: ${esc(d.expected.encoder)}${d.expected.vaapi_device ? ` on ${esc(d.expected.vaapi_device)}` : ''}.</p>`
     : `<p class="muted">No hardware encoder is configured (ETV_ACCEL), so every transcode counts as software.</p>`;
+  if (!d.channels.length) return `${upstream}${emptyState('No channels to report on', 'The station lists no channels, so there is no encoder or failure state to show. Add one to station.yaml.')}`;
   const rows = d.channels.map((c) => {
     const e = c.encoder;
     const cls = e.verdict === 'FAIL' ? 'v-fail' : e.verdict === 'STALE' ? 'v-stale' : '';
@@ -1513,7 +1522,6 @@ const INPUT_WORDS = {
 
 function notesHTML(d) {
   const notes = [];
-  if (!d.airings.length) notes.push('<div class="notice">No published playout for this channel yet.</div>');
   const changed = (d.projection && d.projection.changed) || [];
   if (changed.length) {
     notes.push(`<div class="notice" id="projChanged">Projection recomputed: ${changed.map((c) => esc(INPUT_WORDS[c] || c)).join(', ')} changed since the previous projection of this length.</div>`);
@@ -1605,8 +1613,11 @@ function render(d) {
   html.push('</aside></div>');
 
   $('report').innerHTML = html.join('');
-  if (!shown.airings.length && d.airings.length) $('gwrap').innerHTML = '<div class="muted" style="padding:12px">Nothing left to air in this span. History shows what aired.</div>';
-  else if (grid) renderGuide(shown, colors); else renderAgenda(shown, colors);
+  if (!d.airings.length) $('gwrap').innerHTML = emptyState('No published playout for this channel yet', 'The daemon has not written a schedule for it. Choose a length under Project ahead to see what it would air.');
+  else if (!shown.airings.length) {
+    $('gwrap').innerHTML = emptyState('Nothing left to air in this span', 'History shows what already aired.', { action: 'Show history' });
+    $('gwrap').querySelector('button').addEventListener('click', () => $('historyBtns').querySelector('[data-history="1"]').click());
+  } else if (grid) renderGuide(shown, colors); else renderAgenda(shown, colors);
   for (const b of $('layoutBtns').querySelectorAll('button')) {
     b.addEventListener('click', () => {
       const r = parseRoute();
@@ -1776,7 +1787,7 @@ function renderBlocks(d) {
     const table = mine.length
       ? `<table class="airings">${head}<tbody>${shown}</tbody></table>${rest.length
         ? `<details><summary class="muted">${rest.length} more airing${rest.length === 1 ? '' : 's'}</summary><table class="airings"><tbody>${rest.map(row).join('')}</tbody></table></details>` : ''}`
-      : '<p class="muted">Nothing from this block aired in the span.</p>';
+      : emptyState('Nothing aired from this block', 'None of its pools drew an airing in this span.', { small: true });
     return `<section class="blockcard">${panels[i]}<h5>Airings (${mine.length})</h5>${table}</section>`;
   }).join('');
   const orphans = d.airings.filter((a) => owner(a) < 0);
@@ -1796,7 +1807,7 @@ function renderPreview(d) {
   $('report').innerHTML = `<header class="mast"><div class="bug">${esc(d.number)}</div>
       <div><h1>${esc(d.display_name || d.name)}</h1>
       <div class="sub">Preview · ${esc(d.span.label)} (${esc(d.tz)}) · ${esc(d.config_path)}</div></div></header>
-    <div class="preview-page gscripts">${d.samples.length ? samplesSection(d) : '<p class="muted">No published playout to sample yet.</p>'}</div>`;
+    <div class="preview-page gscripts">${d.samples.length ? samplesSection(d) : emptyState('No published playout to sample yet', 'Tune-in samples come from the published schedule, and this channel has none.')}</div>`;
 }
 
 const ARR_POLL_MS = 1000;   // the server answers 202 while it asks Radarr or Sonarr
@@ -1993,7 +2004,7 @@ async function loadGuide() {
   const began = Date.now();
   const base = await etvBase();
   const urls = { m3u: `${base}/channels.m3u`, xml: `${base}/xmltv.xml` };
-  $('report').innerHTML = `<div class="gtool"><strong>Guide</strong><span class="gsrc">from ${esc(base)}</span></div><div id="gstate"></div>`;
+  $('report').innerHTML = `<div class="gtool"><strong>Guide</strong><span class="gsrc">from ${esc(base)}</span></div><div id="gstate"></div><div id="gskel">${reportSkeleton()}</div>`;
   const tick = () => { $('gstate').innerHTML = `<span class="spinner"></span>Loading the guide from ${esc(base)}… (${Math.round((Date.now() - began) / 1000)}s)`; };
   tick();
   const timer = setInterval(() => { if ($('gstate')) tick(); }, 1000);
@@ -2009,6 +2020,7 @@ async function loadGuide() {
     clearInterval(timer);
   }
   if (seq !== guideSeq) return;
+  if ($('gskel')) $('gskel').remove();
   if (data.error) {
     $('gstate').innerHTML = `<div class="error">ETV-next is unreachable or answered badly.\nTried ${esc(urls.m3u)} and ${esc(urls.xml)}\n${esc(data.error)}</div>
       <p class="muted">The base URL is the station's ETV_NEXT_URL, else this page's host on port 8409.</p>`;
@@ -2090,6 +2102,7 @@ function drawGuide(data, base) {
   for (let t = wstart; t < wend; t += 1800) {
     ticks.push(`<span style="left:${((t - wstart) / 60) * GUIDE_PPM}px">${esc(timeOf(t))}</span>`);
   }
+  if (!data.channels.length) { $('report').innerHTML = `<div class="gtool"><strong>Guide</strong><span class="gsrc">from ${esc(base)}</span></div>${emptyState('ETV-next lists no channels', 'Its channel list is empty, so there is nothing to put on the guide. Check that the station has written playout files.')}`; return; }
   const rows = data.channels.map((c) => {
     const number = c.chno && /^\d+$/.test(c.chno) ? Number(c.chno)
       : data.xmltv.numbers[c.id] != null ? data.xmltv.numbers[c.id]
@@ -2321,7 +2334,7 @@ function renderAgenda(d, colors) {
   const tz = d.tz;
   const changedAt = new Set(d.diff ? d.diff.changed_airings.map((c) => c.index) : []);
   const out = [];
-  if (!d.airings.length) return;   // the masthead's notice says "No published playout for this channel yet."
+  if (!d.airings.length) return;   // the schedule area shows its empty state
   const dur = (secs) => { const m = Math.round(secs / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m} min`; };
   let frontierDrawn = d.frontier == null;
   const frontierRow = () => `<div class="ag-frontier"><span class="swatch fl"></span>Published playout ends · ${esc(dayOf(d.frontier, tz))} ${esc(timeOf(d.frontier, tz))}</div>`;
@@ -2425,7 +2438,7 @@ async function loadPools(channel, draft) {
   loadSeq++;   // a schedule poll still running for the old view stops
   guideSeq++;
   current = null;
-  $('report').innerHTML = '';
+  $('report').innerHTML = reportSkeleton();
   setPoolsBusy(true, `Ranking ${channel}'s pools`);
   const data = await apiJson('GET', `/api/channels/${enc(channel)}/pools${draft ? `?draft=${enc(draft)}` : ''}`);
   if (seq !== poolsSeq) return;
