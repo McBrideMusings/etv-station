@@ -100,6 +100,14 @@
   #report { transition: opacity .15s ease; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
   #report.loading { opacity: .35; pointer-events: none; }
   #report.loading:has(> .rskel) { opacity: 1; }
+  /* Pools, grouped by the schedule that places them: the one on air now is marked and its pools open. */
+  .psched { margin: 0 0 16px; padding-left: 10px; border-left: 3px solid var(--line); }
+  .psched.now { border-left-color: var(--accent); }
+  .psched h3 { margin: 0 0 4px; font-size: 15px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .psched .tag.now { background: var(--accent); color: var(--bg); }
+  .phours { margin: 0 0 10px; }
+  .phours > .muted { margin: 2px 0; }
+  .pwait { padding: 10px 12px; }
   .empty.sm { margin: 16px auto; } .empty.sm h1 { font-size: 15px; }
   .empty button { margin-top: 8px; }
   /* The empty channel view while its first load runs: grey blocks where the stats and the schedule rows will be. */
@@ -2398,7 +2406,9 @@ document.addEventListener('scroll', () => {
 const enc = encodeURIComponent;
 let poolsCtx = null;     // { channel, draft, data } for the Pools page on screen
 let poolsSeq = 0;        // a newer load supersedes an older one still waiting
-let poolsNotice = '';    // one line shown above the pools after a draft expired
+let poolsNotice = '';
+const poolsOpen = new Set();      // pools the person has open: each is ranked when opened, and kept open across redraws
+const poolsLoading = new Set();   // pools whose ranking is in flight    // one line shown above the pools after a draft expired
 
 // A failed request is { error: 'HTTP <status>: <the server's error>', status }; anything else is the body.
 async function apiJson(method, path, body) {
@@ -2438,7 +2448,7 @@ async function loadPools(channel, draft) {
   guideSeq++;
   current = null;
   $('report').innerHTML = reportSkeleton();
-  setPoolsBusy(true, `Ranking ${channel}'s pools`);
+  setPoolsBusy(true, `Reading ${channel}'s schedules`);
   const data = await apiJson('GET', `/api/channels/${enc(channel)}/pools${draft ? `?draft=${enc(draft)}` : ''}`);
   if (seq !== poolsSeq) return;
   setPoolsBusy(false);
@@ -2449,7 +2459,46 @@ async function loadPools(channel, draft) {
     return;
   }
   poolsCtx = { channel, draft: draft || null, data };
+  poolsOpen.clear();
+  poolsLoading.clear();
+  // What is on air now opens first; a draft's edited pools open too.
+  for (const sc of (data.schedules && data.schedules.list) || []) for (const h of sc.hours) if (h.now) h.pools.forEach((n) => poolsOpen.add(n));
+  if (data.schedules && data.schedules.anytime_now) data.schedules.anytime.forEach((n) => poolsOpen.add(n));
+  for (const n of data.order || []) if (data.pools[n].edited) poolsOpen.add(n);
   drawPools();
+}
+
+const waitHtml = (name, began) => `<span class="spinner"></span>Ranking ${esc(name)}… ${began ? `(${Math.round((Date.now() - began) / 1000)}s)` : ''} The first time can take up to 40 s; later opens are instant.`;
+
+// Ranks one pool on the server (seconds, cached after) and swaps its section for the ranked one.
+async function loadPool(name) {
+  const ctx = poolsCtx;
+  const seq = poolsSeq;
+  if (!ctx || poolsLoading.has(name) || !ctx.data.pools[name] || ctx.data.pools[name].ranked) return;
+  poolsLoading.add(name);
+  const began = Date.now();
+  const q = `pool=${enc(name)}${ctx.draft ? `&draft=${enc(ctx.draft)}` : ''}`;
+  const instances = () => document.querySelectorAll(`.poolsec[data-pool="${CSS.escape(name)}"] .pwait`);
+  const paint = () => instances().forEach((e) => { e.innerHTML = waitHtml(name, began); });
+  paint();
+  const timer = setInterval(paint, 1000);
+  const data = await apiJson('GET', `/api/channels/${enc(ctx.channel)}/pools?${q}`);
+  clearInterval(timer);
+  poolsLoading.delete(name);
+  if (seq !== poolsSeq || ctx !== poolsCtx) return;
+  if (data.error && data.status === 404 && ctx.draft) {
+    poolsNotice = 'This draft is gone (it expired or the server restarted); the page shows the deployed pools again.';
+    location.replace(channelHash(ctx.channel, 'pools'));
+    return;
+  }
+  ctx.data.pools[name] = data.error ? { ...ctx.data.pools[name], ranked: true, error: data.error } : data.pools[name];
+  for (const old of document.querySelectorAll(`.poolsec[data-pool="${CSS.escape(name)}"]`)) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = poolHtml(name, ctx.data.pools[name], ctx.draft, poolsOpen.has(name));
+    const fresh = tpl.content.firstElementChild;
+    old.replaceWith(fresh);
+    wirePoolSec(fresh);
+  }
 }
 
 function kvHtml(v) {
@@ -2549,6 +2598,11 @@ document.addEventListener('keydown', (e) => {
 });
 
 function poolHtml(name, p, draft, openIt) {
+  if (!p.ranked) {
+    return `<details class="poolsec"${openIt ? ' open' : ''} data-pool="${esc(name)}"><summary><b>${esc(name)}</b> <span class="tag">${p.scored ? 'scored by plugin' : 'not scored'}</span>
+      <span class="muted">${p.edited ? 'edited in this draft · ' : ''}opens to rank</span></summary>
+      <div class="pwait muted" role="status">${poolsLoading.has(name) ? waitHtml(name, 0) : 'Ranking starts when this opens.'}</div></details>`;
+  }
   const head = `<summary><b>${esc(name)}</b> <span class="tag">${p.scored ? 'scored by plugin' : 'not scored'}</span>
     ${p.scored ? `<span class="muted">${p.ranking_count} ranked${p.edited ? ' · edited in this draft' : ''}</span>`
       : 'member_count' in p ? `<span class="muted num">${p.member_count} items · ${hours(p.member_runtime_ms)}</span>` : ''}</summary>`;
@@ -2579,6 +2633,24 @@ function poolHtml(name, p, draft, openIt) {
   return `<details class="poolsec"${openIt ? " open" : ""} data-pool="${esc(name)}">${head}<div class="pgrid">${sources}${config}${profile}${ranking}</div></details>`;
 }
 
+const whenWords = (sc) => [sc.dates.length ? `dates ${sc.dates.join(', ')}` : '', sc.weekdays.length ? sc.weekdays.join(', ') : ''].filter(Boolean).join(' · ') || 'every day';
+
+// Pools grouped under the schedule that places them, the one on air now first and marked; pools no schedule places come last.
+function schedulesHtml(data, draft) {
+  if (!data.order.length) return '<p class="muted">This channel has no pools.</p>';
+  const S = data.schedules;
+  const placed = new Set();
+  const pool = (n) => { placed.add(n); return data.pools[n] ? poolHtml(n, data.pools[n], draft, poolsOpen.has(n)) : ''; };
+  const now = (on) => (on ? '<span class="tag now">on air now</span>' : '');
+  const groups = S.list.map((sc) => ({ now: sc.now, html: `<section class="psched${sc.now ? ' now' : ''}"><h3>${esc(sc.name)} ${now(sc.now)} <span class="muted">${esc(whenWords(sc))}</span></h3>
+    ${sc.hours.map((h) => `<div class="phours"><div class="muted">${esc(h.range)} · ${esc(h.slot)}${h.now ? ' · airing now' : ''}</div>${h.pools.map(pool).join('') || '<div class="muted">No pool in this slot.</div>'}</div>`).join('')}</section>` }));
+  if (S.anytime.length) groups.push({ now: S.anytime_now, html: `<section class="psched${S.anytime_now ? ' now' : ''}"><h3>Any time ${now(S.anytime_now)} <span class="muted">when no schedule claims the hour</span></h3>${S.anytime.map(pool).join('')}</section>` });
+  groups.sort((a, b) => Number(b.now) - Number(a.now));
+  const rest = data.order.filter((n) => !placed.has(n) && !S.list.some((sc) => sc.hours.some((h) => h.pools.includes(n))) && !S.anytime.includes(n));
+  const loose = rest.length ? `<section class="psched"><h3>Not placed by any schedule</h3>${rest.map(pool).join('')}</section>` : '';
+  return groups.map((g) => g.html).join('') + loose;
+}
+
 function drawPools() {
   const { channel, draft, data } = poolsCtx;
   document.title = `etv-station · ${channel} · Pools`;
@@ -2607,52 +2679,57 @@ function drawPools() {
   }
   $('report').innerHTML = `${head}${poolsNotice ? `<div class="notice">${esc(poolsNotice)}</div>` : ''}${bar}
     <div id="editError" class="error" hidden></div><div id="yamlOut" hidden></div>
-    <div class="layout"><div class="gscripts">${data.order.map((n) => poolHtml(n, data.pools[n], draft, !edited.length || data.pools[n].edited)).join('') || '<p class="muted">This channel has no pools.</p>'}</div>
+    <div class="layout"><div class="gscripts">${schedulesHtml(data, draft)}</div>
     <aside class="rail"><section class="insp" id="insp" hidden></section></aside></div>`;
   poolsNotice = '';
   wirePools();
+  for (const n of poolsOpen) loadPool(n);
 }
 
 function wirePools() {
-  for (const sec of document.querySelectorAll('.poolsec')) {
-    const pool = sec.dataset.pool;
-    for (const w of sec.querySelectorAll('input.w')) {
-      w.addEventListener('change', () => editDraft('update', pool, { index: Number(w.dataset.index), weight: parseFloat(w.value) }));
-    }
-    for (const b of sec.querySelectorAll('button.rm')) b.addEventListener('click', () => editDraft('remove', pool, { index: Number(b.dataset.index) }));
-    const add = sec.querySelector('.addrow');
-    if (!add) continue;
-    const kind = add.querySelector('.kind'), val = add.querySelector('.val'), sugg = add.querySelector('.sugg');
-    add.querySelector('.add').addEventListener('click', () => {
-      const v = val.value.trim();
-      if (!v) return;
-      editDraft('add', pool, { [kind.value]: v, weight: parseFloat(add.querySelector('.aw').value) });
-    });
-    let timer = null;
-    val.addEventListener('input', () => {
-      clearTimeout(timer);
-      const q = val.value.trim();
-      if (q.length < 2 || !SEARCHABLE.includes(kind.value)) { sugg.hidden = true; return; }
-      timer = setTimeout(async () => {
-        const k = kind.value;
-        const url = k === 'keyword' ? `/api/search/keyword?q=${enc(q)}&channel=${enc(poolsCtx.channel)}&pool_name=${enc(pool)}`
-          : k === 'item' ? `/api/search/item?q=${enc(q)}` : `/api/search/tag?namespace=${enc(k)}&q=${enc(q)}`;
-        const data = await apiJson('GET', url);
-        sugg.innerHTML = '';
-        for (const r of data.results || []) {
-          const div = document.createElement('div');
-          div.textContent = k === 'keyword' ? `${r.surface} → ${r.keyword}` : k === 'item' ? poolTitle(r) + audioHint(r.audio) : r;
-          div.addEventListener('click', () => { val.value = k === 'keyword' ? r.surface : k === 'item' ? poolTitle(r) : r; sugg.hidden = true; });
-          sugg.appendChild(div);
-        }
-        sugg.hidden = !sugg.children.length;
-      }, 200);
-    });
-  }
+  for (const sec of document.querySelectorAll('.poolsec')) wirePoolSec(sec);
   const copy = $('copyYaml');
   if (copy) copy.addEventListener('click', copyYaml);
   const discard = $('discard');
   if (discard) discard.addEventListener('click', discardDraft);
+}
+
+// One pool section's controls. Opening it ranks the pool; closing it only remembers that.
+function wirePoolSec(sec) {
+  const pool = sec.dataset.pool;
+  sec.addEventListener('toggle', () => { if (sec.open) { poolsOpen.add(pool); loadPool(pool); } else poolsOpen.delete(pool); });
+  for (const w of sec.querySelectorAll('input.w')) {
+    w.addEventListener('change', () => editDraft('update', pool, { index: Number(w.dataset.index), weight: parseFloat(w.value) }));
+  }
+  for (const b of sec.querySelectorAll('button.rm')) b.addEventListener('click', () => editDraft('remove', pool, { index: Number(b.dataset.index) }));
+  const add = sec.querySelector('.addrow');
+  if (!add) return;
+  const kind = add.querySelector('.kind'), val = add.querySelector('.val'), sugg = add.querySelector('.sugg');
+  add.querySelector('.add').addEventListener('click', () => {
+    const v = val.value.trim();
+    if (!v) return;
+    editDraft('add', pool, { [kind.value]: v, weight: parseFloat(add.querySelector('.aw').value) });
+  });
+  let timer = null;
+  val.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = val.value.trim();
+    if (q.length < 2 || !SEARCHABLE.includes(kind.value)) { sugg.hidden = true; return; }
+    timer = setTimeout(async () => {
+      const k = kind.value;
+      const url = k === 'keyword' ? `/api/search/keyword?q=${enc(q)}&channel=${enc(poolsCtx.channel)}&pool_name=${enc(pool)}`
+        : k === 'item' ? `/api/search/item?q=${enc(q)}` : `/api/search/tag?namespace=${enc(k)}&q=${enc(q)}`;
+      const data = await apiJson('GET', url);
+      sugg.innerHTML = '';
+      for (const r of data.results || []) {
+        const div = document.createElement('div');
+        div.textContent = k === 'keyword' ? `${r.surface} → ${r.keyword}` : k === 'item' ? poolTitle(r) + audioHint(r.audio) : r;
+        div.addEventListener('click', () => { val.value = k === 'keyword' ? r.surface : k === 'item' ? poolTitle(r) : r; sugg.hidden = true; });
+        sugg.appendChild(div);
+      }
+      sugg.hidden = !sugg.children.length;
+    }, 200);
+  });
 }
 document.addEventListener('click', (e) => {
   if (!e.target.closest('.searchbox')) document.querySelectorAll('.sugg').forEach((b) => { b.hidden = true; });
@@ -2698,7 +2775,11 @@ async function editDraft(op, pool, entry) {
       showEditError(data.error);
       return;
     }
-    ctx.data = data;
+    // Only the edited pool comes back ranked; the others keep the bodies already on the page.
+    for (const n of data.order) if (data.pools[n].ranked || !ctx.data.pools[n]) ctx.data.pools[n] = data.pools[n];
+    ctx.data.draft = data.draft;
+    ctx.data.account_id = data.account_id;
+    poolsOpen.add(pool);
     drawPools();
   } catch (e) {
     setPoolsBusy(false);

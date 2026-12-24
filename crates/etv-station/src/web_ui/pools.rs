@@ -184,6 +184,8 @@ pub(super) struct Located {
     pub(super) config_path: PathBuf,
     dir: PathBuf,
     channel: config::ChannelConfig,
+    /// The station's IANA time zone: the clock the channel's schedules are read in.
+    tz: String,
 }
 
 pub(super) enum Lookup {
@@ -230,6 +232,7 @@ pub(super) fn locate(state: &AppState, key: &str) -> Result<Lookup, String> {
                 .unwrap_or_else(|| PathBuf::from(".")),
             config_path,
             channel,
+            tz: station.station.tz.clone(),
         }))),
         Err(e) => Ok(Lookup::Broken {
             config_path,
@@ -593,8 +596,10 @@ fn pool_body(
     pool: &Pool,
     account: &Result<Option<i64>, String>,
     edited: Option<&Vec<ProfileEntry>>,
+    with_ranking: bool,
 ) -> Value {
     let mut body = json!({
+        "ranked": with_ranking,
         "name": pool.name,
         "scored": pool.plugin.is_some(),
         "config": pool.config.clone().unwrap_or_else(|| json!({})),
@@ -606,6 +611,12 @@ fn pool_body(
         "ranking_count": 0,
     });
     let obj = body.as_object_mut().expect("json object");
+    // Ranking runs the pool's plugin over the catalog (seconds each), so only a pool the request names is ranked.
+    if !with_ranking {
+        // The page opens an edited pool on load, so it must know which pools the draft changed.
+        obj.insert("edited".to_string(), json!(edited.is_some()));
+        return body;
+    }
 
     if pool.plugin.is_none() {
         let sources = match (&pool.expr, pool.groups.is_empty()) {
@@ -697,7 +708,13 @@ fn pool_body(
 }
 
 /// Every pool of a channel, with `draft`'s edits applied when one is named.
-fn pools_response(state: &mut AppState, key: &str, loc: &Located, draft: Option<&str>) -> Answer {
+fn pools_response(
+    state: &mut AppState,
+    key: &str,
+    loc: &Located,
+    draft: Option<&str>,
+    ranked: &[String],
+) -> Answer {
     let (account, edits, profiles, account_id) = match draft {
         Some(id) => match state.pools.drafts.touch(key, id) {
             Ok(d) => (Ok(d.account_id), d.edits, d.profiles.clone(), d.account_id),
@@ -712,7 +729,16 @@ fn pools_response(state: &mut AppState, key: &str, loc: &Located, draft: Option<
     let mut pools = serde_json::Map::new();
     let mut order = Vec::new();
     for pool in pools_of(&loc.channel) {
-        let body = pool_body(state, key, loc, pool, &account, profiles.get(&pool.name));
+        let with_ranking = ranked.contains(&pool.name);
+        let body = pool_body(
+            state,
+            key,
+            loc,
+            pool,
+            &account,
+            profiles.get(&pool.name),
+            with_ranking,
+        );
         order.push(pool.name.clone());
         pools.insert(pool.name.clone(), body);
     }
@@ -725,8 +751,72 @@ fn pools_response(state: &mut AppState, key: &str, loc: &Located, draft: Option<
             "draft": draft.map(|id| json!({ "id": id, "edits": edits })),
             "order": order,
             "pools": pools,
+            "schedules": schedules_json(loc),
         }),
     ))
+}
+
+/// The channel's schedules, highest priority first, each hour range with the pools its slot draws from,
+/// and which schedule and slot are on air now in the station's time zone. `anytime` lists the pools of the
+/// `rule.blocks` that air when no schedule claims the instant.
+fn schedules_json(loc: &Located) -> Value {
+    let rule = &loc.channel.rule;
+    let names = |block: &crate::config::BlockInclude| -> Vec<String> {
+        let mut out: Vec<String> = block.pools.iter().map(|p| p.name.clone()).collect();
+        for member in &block.slots {
+            if let Some(m) = rule.slots.get(member) {
+                out.extend(m.pools.iter().map(|p| p.name.clone()));
+            }
+        }
+        let mut seen = HashSet::new();
+        out.retain(|n| seen.insert(n.clone()));
+        out
+    };
+    let on_air = crate::tz::parse(&loc.tz).ok().and_then(|tz| {
+        crate::calendar::Calendar::new(rule, tz)
+            .map(|c| c.on_air(time::OffsetDateTime::now_utc()))
+    });
+    let (now_schedule, now_slot) = match on_air {
+        Some(crate::calendar::OnAir::Slot { schedule, slot, .. }) => {
+            (Some(schedule.to_string()), Some(slot.to_string()))
+        }
+        _ => (None, None),
+    };
+    let mut ordered: Vec<&crate::config::Schedule> = rule.schedules.iter().collect();
+    ordered.sort_by_key(|s| std::cmp::Reverse(s.rank()));
+    let schedules: Vec<Value> = ordered
+        .iter()
+        .map(|s| {
+            let hours: Vec<Value> = s
+                .hours
+                .iter()
+                .map(|(range, slot)| {
+                    json!({
+                        "range": String::from(*range),
+                        "slot": slot,
+                        "pools": rule.slots.get(slot).map(&names).unwrap_or_default(),
+                        "now": now_schedule.as_deref() == Some(s.name.as_str())
+                            && now_slot.as_deref() == Some(slot.as_str()),
+                    })
+                })
+                .collect();
+            json!({
+                "name": s.name,
+                "dates": s.dates,
+                "weekdays": s.weekdays,
+                "hours": hours,
+                "now": now_schedule.as_deref() == Some(s.name.as_str()),
+            })
+        })
+        .collect();
+    let mut anytime: Vec<String> = rule.blocks.iter().flat_map(&names).collect();
+    let mut seen = HashSet::new();
+    anytime.retain(|n| seen.insert(n.clone()));
+    json!({
+        "list": schedules,
+        "anytime": anytime,
+        "anytime_now": on_air.is_some() && now_schedule.is_none(),
+    })
 }
 
 /// The draft `id`'s edits on `key`, for a projection. Marks the draft used.
@@ -755,7 +845,7 @@ pub(super) fn draft_edits(
     })
 }
 
-/// `GET /api/channels/{ch}/pools?draft=`
+/// `GET /api/channels/{ch}/pools?draft=&pool=a,b` — `pool` names the pools to rank; the others come back unranked.
 pub(super) fn api_pools(state: &mut AppState, key: &str, query: &str) -> Answer {
     let params = parse_query(query);
     let draft = params.get("draft").filter(|d| !d.is_empty()).cloned();
@@ -776,7 +866,11 @@ pub(super) fn api_pools(state: &mut AppState, key: &str, query: &str) -> Answer 
             ));
         }
     };
-    pools_response(state, key, &loc, draft.as_deref())
+    let ranked: Vec<String> = params
+        .get("pool")
+        .map(|p| p.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default();
+    pools_response(state, key, &loc, draft.as_deref(), &ranked)
 }
 
 /// `POST /api/channels/{ch}/drafts` `{account?}` → `{draft}`
@@ -861,7 +955,7 @@ pub(super) fn api_draft_edit(state: &mut AppState, key: &str, id: &str, body: &s
     draft.edits += 1;
     let edits = draft.edits;
 
-    let response = pools_response(state, key, &loc, Some(id))?;
+    let response = pools_response(state, key, &loc, Some(id), std::slice::from_ref(&req.pool))?;
     let top: Vec<String> = response.1["pools"][&req.pool]["ranking"]
         .as_array()
         .map(|r| {
@@ -1504,14 +1598,31 @@ mod tests {
     #[test]
     fn pools_lists_a_scored_and_a_plain_channel() {
         let mut f = fixture();
-        let (status, scored) = call(&mut f.state, Method::Get, "/api/channels/foryou/pools", "");
+        let (status, bare) = call(&mut f.state, Method::Get, "/api/channels/foryou/pools", "");
+        assert_eq!(status, 200, "{bare}");
+        assert_eq!(bare["pools"]["movies"]["ranked"], false, "{bare}");
+        assert_eq!(bare["pools"]["movies"]["ranking"], json!([]), "{bare}");
+        assert_eq!(bare["schedules"]["list"], json!([]), "{bare}");
+        assert_eq!(bare["schedules"]["anytime"], json!(["movies"]), "{bare}");
+        let (status, scored) = call(
+            &mut f.state,
+            Method::Get,
+            "/api/channels/foryou/pools?pool=movies",
+            "",
+        );
         assert_eq!(status, 200, "{scored}");
+        assert_eq!(scored["pools"]["movies"]["ranked"], true, "{scored}");
         assert_eq!(scored["order"], json!(["movies"]));
         assert_eq!(scored["pools"]["movies"]["scored"], true);
         assert_eq!(scored["pools"]["movies"]["error"], Value::Null);
         assert!(!order(&scored).is_empty(), "{scored}");
 
-        let (status, plain) = call(&mut f.state, Method::Get, "/api/channels/plain/pools", "");
+        let (status, plain) = call(
+            &mut f.state,
+            Method::Get,
+            "/api/channels/plain/pools?pool=films",
+            "",
+        );
         assert_eq!(status, 200, "{plain}");
         assert_eq!(plain["pools"]["films"]["scored"], false, "{plain}");
         assert_eq!(
@@ -1581,7 +1692,12 @@ mod tests {
     #[test]
     fn ranking_near_misses_carry_the_airing_label() {
         let mut f = fixture();
-        let (_, scored) = call(&mut f.state, Method::Get, "/api/channels/foryou/pools", "");
+        let (_, scored) = call(
+            &mut f.state,
+            Method::Get,
+            "/api/channels/foryou/pools?pool=movies",
+            "",
+        );
         let rows: Vec<&Value> = scored["pools"]["movies"]["ranking"]
             .as_array()
             .unwrap()
@@ -1601,7 +1717,12 @@ mod tests {
     fn an_add_edit_changes_the_pools_ranking() {
         let mut f = fixture();
         let draft = open_draft(&mut f.state, "foryou");
-        let (_, before) = call(&mut f.state, Method::Get, "/api/channels/foryou/pools", "");
+        let (_, before) = call(
+            &mut f.state,
+            Method::Get,
+            "/api/channels/foryou/pools?pool=movies",
+            "",
+        );
         let (status, after) = add_desert(&mut f.state, &draft);
         assert_eq!(status, 200, "{after}");
         assert_eq!(after["draft"]["edits"], 1);
@@ -1634,13 +1755,18 @@ mod tests {
         let (status, other) = call(
             &mut f.state,
             Method::Get,
-            &format!("/api/channels/foryou/pools?draft={b}"),
+            &format!("/api/channels/foryou/pools?draft={b}&pool=movies"),
             "",
         );
         assert_eq!(status, 200, "{other}");
         assert_eq!(other["draft"]["edits"], 0);
         assert_eq!(other["pools"]["movies"]["edited"], false);
-        let (_, deployed) = call(&mut f.state, Method::Get, "/api/channels/foryou/pools", "");
+        let (_, deployed) = call(
+            &mut f.state,
+            Method::Get,
+            "/api/channels/foryou/pools?pool=movies",
+            "",
+        );
         assert_eq!(order(&other), order(&deployed));
         assert_ne!(order(&other), order(&edited));
     }

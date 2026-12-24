@@ -188,10 +188,20 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "channel_pools",
-        about: "Every pool of a channel with its sources, config, taste profile and ranking.",
+        about: "A channel's pools and its schedules (which is on air now). Only the pools named in `pool` come back with their sources, taste profile and ranking.",
         verb: Verb::Get,
         path: "/api/channels/{channel}/pools",
-        args: &[CHANNEL, DRAFT_QUERY],
+        args: &[
+            CHANNEL,
+            DRAFT_QUERY,
+            Arg {
+                name: "pool",
+                kind: Kind::Str,
+                required: false,
+                at: At::Query,
+                about: "pool names to rank, comma separated; ranking a pool takes seconds, so name only the ones you need",
+            },
+        ],
     },
     ToolSpec {
         name: "health",
