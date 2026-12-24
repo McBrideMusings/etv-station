@@ -577,9 +577,9 @@ function emptyState(title, text, { action = '', small = false } = {}) {
 }
 
 // The empty channel view while it loads. The next draw replaces it.
-function reportSkeleton() {
+function reportSkeleton(what = 'the channel') {
   const row = (w) => `<div class="sk-row"><i></i><i style="max-width:${w}%"></i></div>`;
-  return `<div class="rskel" role="status" aria-label="Loading the channel"><i class="sk-head"></i><div class="sk-stats"><i></i><i></i><i></i><i></i></div>${[90, 70, 80, 55, 85, 65, 75].map(row).join('')}</div>`;
+  return `<div class="rskel" role="status" aria-label="Loading ${what}"><i class="sk-head"></i><div class="sk-stats"><i></i><i></i><i></i><i></i></div>${[90, 70, 80, 55, 85, 65, 75].map(row).join('')}</div>`;
 }
 
 // Fetches the channel's review. The real schedule answers at once and is drawn; while a requested
@@ -1261,7 +1261,7 @@ async function loadHealth() {
   document.title = 'etv-station · Health';
   $('state').textContent = '';
   $('report').classList.remove('loading');
-  $('report').innerHTML = `<div class="gtool"><strong>Health</strong></div><div id="hstate"></div>${reportSkeleton()}`;
+  $('report').innerHTML = `<div class="gtool"><strong>Health</strong></div><div id="hstate"></div>${reportSkeleton('channel health')}`;
   const tick = () => { if ($('hstate')) $('hstate').innerHTML = `<span class="spinner"></span>Reading channel health… (${Math.round((Date.now() - began) / 1000)}s)`; };
   tick();
   const timer = setInterval(tick, 1000);
@@ -2004,7 +2004,7 @@ async function loadGuide() {
   const began = Date.now();
   const base = await etvBase();
   const urls = { m3u: `${base}/channels.m3u`, xml: `${base}/xmltv.xml` };
-  $('report').innerHTML = `<div class="gtool"><strong>Guide</strong><span class="gsrc">from ${esc(base)}</span></div><div id="gstate"></div><div id="gskel">${reportSkeleton()}</div>`;
+  $('report').innerHTML = `<div class="gtool"><strong>Guide</strong><span class="gsrc">from ${esc(base)}</span></div><div id="gstate"></div><div id="gskel">${reportSkeleton('the guide')}</div>`;
   const tick = () => { $('gstate').innerHTML = `<span class="spinner"></span>Loading the guide from ${esc(base)}… (${Math.round((Date.now() - began) / 1000)}s)`; };
   tick();
   const timer = setInterval(() => { if ($('gstate')) tick(); }, 1000);
