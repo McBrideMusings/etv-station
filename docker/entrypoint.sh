@@ -69,6 +69,13 @@ require_writable() {
 
 [ -r "$ETV_STATION_CONFIG" ] || die "station config not readable: $ETV_STATION_CONFIG (bind-mount it, or set ETV_STATION_CONFIG)"
 
+# `auto` becomes this boot's node before anything reads the variable.
+if [ "${ETV_VAAPI_DEVICE:-}" = auto ]; then
+    ETV_VAAPI_DEVICE=$(vaapi-device.sh) || die "no VAAPI device; refusing to encode every channel on the CPU"
+    export ETV_VAAPI_DEVICE
+    log "VAAPI device: $ETV_VAAPI_DEVICE"
+fi
+
 mkdir -p "$ETV_NEXT_DIR" || die "cannot create $ETV_NEXT_DIR"
 # Checked before the render rather than after it fails, because the render is
 # the first writer and its own error names only the file.

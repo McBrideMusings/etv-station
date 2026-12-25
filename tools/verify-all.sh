@@ -17,7 +17,7 @@
 #
 # Usage:
 #   tools/verify-all.sh              # test + lint + fmt-check (both workspaces) + docs
-#   tools/verify-all.sh test         # tests only
+#   tools/verify-all.sh test         # tests only (cargo, and the VAAPI device pick)
 #   tools/verify-all.sh lint         # clippy only
 #   tools/verify-all.sh fmt-check    # rustfmt --check only (read-only)
 #   tools/verify-all.sh docs         # docs/ anchor links resolve to a heading
@@ -56,6 +56,8 @@ run() {
 }
 
 do_test() {
+  run "vaapi device pick" "$ROOT" \
+    bash tools/test-vaapi-device.sh
   run "parent: test" "$ROOT" \
     cargo test --workspace
   run "etv-next: test" "$VENDOR" \

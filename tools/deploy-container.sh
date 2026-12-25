@@ -73,11 +73,11 @@ LABELS=(
   "$p.rules[2].action=deny"  "$p.rules[2].match=path" "$p.rules[2].priority=3" "$p.rules[2].value=*"
 )
 
-# Everything `docker run` and the preflight share: the user, the Intel iGPU's
-# render node (renderD129 is the discrete card, kept for model work), the three
-# mounts and the env.
+# Everything `docker run` and the preflight share: the user, the GPU nodes, the
+# three mounts and the env. /dev/dri goes in whole because render node numbers
+# swap between boots; ETV_VAAPI_DEVICE=auto picks the Intel one inside.
 COMMON=(--user "$ETV_STATION_UID:$ETV_STATION_GID"
-  --device /dev/dri/renderD128:/dev/dri/renderD128)
+  --device /dev/dri)
 MOUNTS=("$ETV_STATION_APPDATA:/config" "$ETV_STATION_DATA:/data" "$ETV_STATION_MEDIA:/media:ro")
 for n in "${ENV_NAMES[@]}"; do COMMON+=(-e "$n=${!n:-}"); done
 
@@ -93,6 +93,8 @@ for m in "${MOUNTS[@]}"; do
   case $m in *:ro) PREFLIGHT+=(-v "$m") ;; *) PREFLIGHT+=(-v "$m:ro") ;; esac
 done
 PREFLIGHT+=("$IMAGE" --config /config/station.yaml --check-config)
+# A device ffmpeg cannot open would put every channel on the CPU without a word.
+GPU_CHECK=(docker run --rm --entrypoint vaapi-device.sh "${COMMON[@]}" "$IMAGE" --check)
 
 HEALTH_URL="http://127.0.0.1:$ETV_PORT_HOST/channels.m3u"
 healthy() { [ "$(curl -s -o /dev/null -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || true)" = 200 ]; }
@@ -141,6 +143,7 @@ fi
 if [ "$DRY_RUN" = 1 ]; then
   echo "== preflight (from the new image, before '$CONTAINER' is touched)"
   echo "  $(masked "${PREFLIGHT[@]}")"
+  echo "  $(masked "${GPU_CHECK[@]}")"
   [ $exists = 1 ] && echo "== outgoing image would become ${IMAGE%%:*}:previous if '$CONTAINER' is healthy"
   echo "== docker run"
   echo "  $(masked docker run -d --name "$CONTAINER" "${RUN[@]}" "$IMAGE")"
@@ -148,8 +151,8 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
-echo "deploy: preflight: checking the config with the new image"
-if ! "${PREFLIGHT[@]}"; then
+echo "deploy: preflight: checking the config and the GPU with the new image"
+if ! "${PREFLIGHT[@]}" || ! "${GPU_CHECK[@]}"; then
   echo "deploy: preflight failed; '$CONTAINER' was not replaced and is still running" >&2
   exit 1
 fi
