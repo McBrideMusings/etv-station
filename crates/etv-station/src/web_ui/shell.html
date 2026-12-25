@@ -2857,7 +2857,7 @@ function poolHtml(name, p, draft) {
     <div class="muted">showing ${p.ranking.length} of ${p.ranking_count}</div></div>`;
   const tune = `<aside class="ptune"><details class="tunebox" ${window.matchMedia('(max-width: 900px)').matches ? '' : 'open'}><summary><b>Tune this pool</b> <span class="muted">${p.profile.entries.length} profile entr${p.profile.entries.length === 1 ? 'y' : 'ies'}</span></summary>${profile}${sources}${config}
     <details class="poolyaml"><summary>Edit this pool as YAML <span class="muted">— sources, config, everything</span></summary>
-      <textarea class="blocktext" rows="12" spellcheck="false" aria-label="${esc(name)} as YAML in channel.yaml"></textarea>
+      <textarea class="blocktext" rows="8" spellcheck="false" aria-label="${esc(name)} as YAML in channel.yaml"></textarea>
       <div class="blockbar"><button type="button" class="saveblock">Save to channel</button><span class="blockmsg muted"></span></div></details></details></aside>`;
   return `<section class="poolsec" data-pool="${esc(name)}"><div class="pbody">${tune}${ranking}</div></section>`;
 }
