@@ -120,6 +120,11 @@
   .tunebox { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
   .tunebox > summary { cursor: pointer; padding: 2px 0 6px; }
   .tunebox .pfield { margin: 0 0 10px; }
+  .poolyaml { margin-top: 8px; }
+  .poolyaml > summary { cursor: pointer; }
+  .blocktext { width: 100%; box-sizing: border-box; font: 12px/1.4 ui-monospace, monospace; margin: 6px 0; white-space: pre; overflow: auto; }
+  .blockbar { display: flex; gap: 10px; align-items: center; }
+  .blockmsg.bad { color: var(--bad, #b3261e); }
   .rtable td.sc { position: relative; min-width: 90px; }
   .rtable .sbar { position: absolute; left: 0; top: 3px; bottom: 3px; background: var(--line); opacity: .7; border-radius: 2px; z-index: 0; }
   .rtable td.sc b { position: relative; z-index: 1; font-weight: 500; padding-left: 4px; }
@@ -1373,24 +1378,37 @@ async function loadFind(id) {
   } catch (e) { data = { error: String(e) }; }
   if (seq !== findSeq) return;
   if (data.error) { out.innerHTML = `<div class="error">${esc(data.error)}</div>`; return; }
-  const yes = [], no = [];
-  for (const c of data.channels) for (const p of c.pools) (p.verdict === 'in_pool' ? yes : no).push({ ...p, channel: c.channel });
-  const byChannel = (list) => { const m = new Map(); for (const p of list) { if (!m.has(p.channel)) m.set(p.channel, []); m.get(p.channel).push(p); } return [...m]; };
-  const head = `<h2>${esc(data.title)}${data.year ? ` <span class="muted">${esc(data.year)}</span>` : ''}</h2>
-    <p>${yes.length ? `Could be drawn from <b>${yes.length}</b> pool${yes.length === 1 ? '' : 's'} on <b>${byChannel(yes).length}</b> channel${byChannel(yes).length === 1 ? '' : 's'}.` : 'No pool on any channel can draw this title.'}</p>`;
-  const yesHtml = byChannel(yes).map(([c, ps]) => `<section class="psched"><h3><a href="${channelHash(c, 'pools')}">${esc(findLabel(c))}</a></h3>${ps.map((p) => `<div class="phours"><div><code>${esc(p.pool)}</code> <span class="muted">airs: ${esc(airsText(p))}</span></div>
-      ${p.scored ? `<button type="button" class="rankbtn" data-channel="${esc(c)}" data-pool="${esc(p.pool)}">Rank in this pool</button> <span class="rankout muted" role="status"></span>` : '<span class="muted">An unscored pool: every member is eligible, in the pool\'s own order.</span>'}</div>`).join('')}</section>`).join('');
-  const noHtml = no.length ? `<details><summary class="muted">Not drawn from ${no.length} other pool${no.length === 1 ? '' : 's'}</summary>${byChannel(no).map(([c, ps]) => `<section class="psched"><h3>${esc(findLabel(c))}</h3>${ps.map((p) => `<div class="phours muted"><code>${esc(p.pool)}</code>: ${esc(whyNot(p))}</div>`).join('')}</section>`).join('')}</details>` : '';
-  out.innerHTML = head + yesHtml + noHtml;
-  for (const b of out.querySelectorAll('.rankbtn')) {
-    b.addEventListener('click', async () => {
-      const st = b.nextElementSibling;
-      b.disabled = true;
-      st.innerHTML = '<span class="spinner"></span>Ranking this pool, which takes a few seconds…';
-      const r = await apiJson('GET', `/api/find/rank?channel=${enc(b.dataset.channel)}&pool=${enc(b.dataset.pool)}&id=${enc(id)}`);
-      b.disabled = false;
-      st.textContent = r.error ? r.error : r.rank ? `ranked #${r.rank} of ${r.count} by this channel's taste` : `not in the ranking of ${r.count} items`;
-    });
+  const drawFind = () => {
+    const yes = [], no = [];
+    for (const c of data.channels) for (const p of c.pools) (p.verdict === 'in_pool' || p.verdict === 'checking' ? yes : no).push({ ...p, channel: c.channel });
+    const byChannel = (list) => { const m = new Map(); for (const p of list) { if (!m.has(p.channel)) m.set(p.channel, []); m.get(p.channel).push(p); } return [...m]; };
+    const head = `<h2>${esc(data.title)}${data.year ? ` <span class="muted">${esc(data.year)}</span>` : ''}</h2>
+      <p>${yes.length ? `Could be drawn from <b>${yes.length}</b> pool${yes.length === 1 ? '' : 's'} on <b>${byChannel(yes).length}</b> channel${byChannel(yes).length === 1 ? '' : 's'}.` : 'No pool on any channel can draw this title.'}</p>`;
+    const yesHtml = byChannel(yes).map(([c, ps]) => `<section class="psched"><h3><a href="${channelHash(c, 'pools')}">${esc(findLabel(c))}</a></h3>${ps.map((p) => `<div class="phours"><div><code>${esc(p.pool)}</code> <span class="muted">airs: ${esc(airsText(p))}</span></div>
+        ${p.verdict === 'checking' ? '<span class="muted"><span class="spinner"></span>Checking the pool\'s profile…</span>' : p.scored ? `<button type="button" class="rankbtn" data-channel="${esc(c)}" data-pool="${esc(p.pool)}">Rank in this pool</button> <span class="rankout muted" role="status"></span>` : '<span class="muted">An unscored pool: every member is eligible, in the pool\'s own order.</span>'}</div>`).join('')}</section>`).join('');
+    const noHtml = no.length ? `<details><summary class="muted">Not drawn from ${no.length} other pool${no.length === 1 ? '' : 's'}</summary>${byChannel(no).map(([c, ps]) => `<section class="psched"><h3>${esc(findLabel(c))}</h3>${ps.map((p) => `<div class="phours muted"><code>${esc(p.pool)}</code>: ${esc(whyNot(p))}</div>`).join('')}</section>`).join('')}</details>` : '';
+    out.innerHTML = head + yesHtml + noHtml;
+    for (const b of out.querySelectorAll('.rankbtn')) {
+      b.addEventListener('click', async () => {
+        const st = b.nextElementSibling;
+        b.disabled = true;
+        st.innerHTML = '<span class="spinner"></span>Ranking this pool, which takes a few seconds…';
+        const r = await apiJson('GET', `/api/find/rank?channel=${enc(b.dataset.channel)}&pool=${enc(b.dataset.pool)}&id=${enc(id)}`);
+        b.disabled = false;
+        st.textContent = r.error ? r.error : r.rank ? `ranked #${r.rank} of ${r.count} by this channel's taste` : `not in the ranking of ${r.count} items`;
+      });
+    }
+  };
+  drawFind();
+  // A pool whose profile is not resolved yet is asked one at a time, so the server answers other requests in between.
+  for (const c of data.channels) {
+    for (const p of c.pools) {
+      if (p.verdict !== 'checking') continue;
+      const r = await apiJson('GET', `/api/find/check?channel=${enc(c.channel)}&pool=${enc(p.pool)}&id=${enc(id)}`);
+      if (seq !== findSeq) return;
+      Object.assign(p, r.error ? { verdict: 'unchecked', reason: r.error } : r);
+      drawFind();
+    }
   }
 }
 
@@ -2837,7 +2855,10 @@ function poolHtml(name, p, draft) {
   const ranking = `<div class="pranking"><table class="rtable"><thead><tr><th class="num">#</th><th>title</th><th>score</th><th>matches profile</th>${moved ? '<th>moved</th>' : ''}<th></th></tr></thead>
       <tbody>${rows || `<tr><td colspan="${moved ? 6 : 5}" class="muted">(nothing ranked)</td></tr>`}</tbody></table>
     <div class="muted">showing ${p.ranking.length} of ${p.ranking_count}</div></div>`;
-  const tune = `<aside class="ptune"><details class="tunebox" ${window.matchMedia('(max-width: 900px)').matches ? '' : 'open'}><summary><b>Tune this pool</b> <span class="muted">${p.profile.entries.length} profile entr${p.profile.entries.length === 1 ? 'y' : 'ies'}</span></summary>${profile}${sources}${config}</details></aside>`;
+  const tune = `<aside class="ptune"><details class="tunebox" ${window.matchMedia('(max-width: 900px)').matches ? '' : 'open'}><summary><b>Tune this pool</b> <span class="muted">${p.profile.entries.length} profile entr${p.profile.entries.length === 1 ? 'y' : 'ies'}</span></summary>${profile}${sources}${config}
+    <details class="poolyaml"><summary>Edit this pool as YAML <span class="muted">— sources, config, everything</span></summary>
+      <textarea class="blocktext" rows="12" spellcheck="false" aria-label="${esc(name)} as YAML in channel.yaml"></textarea>
+      <div class="blockbar"><button type="button" class="saveblock">Save to channel</button><span class="blockmsg muted"></span></div></details></details></aside>`;
   return `<section class="poolsec" data-pool="${esc(name)}"><div class="pbody">${tune}${ranking}</div></section>`;
 }
 
@@ -2919,9 +2940,9 @@ function drawPools() {
       bar = `<div class="draftbar" id="draftbar"><b>Draft</b> <span id="editCount">${data.draft ? data.draft.edits : 0} edit${data.draft && data.draft.edits === 1 ? '' : 's'}</span>
         <span class="spacer"></span>
         <select id="copyPool" aria-label="Pool">${data.order.filter((n) => data.pools[n].scored).map((n) => `<option ${edited[0] === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-        <button type="button" id="copyYaml">Copy profile YAML</button><button type="button" id="discard">Discard</button></div>`;
+        <button type="button" id="savePool">Save to channel</button><button type="button" id="copyYaml">Copy profile YAML</button><button type="button" id="discard">Discard</button></div>`;
     } else {
-      bar = `<div class="draftbar idle" id="draftbar"><span class="muted">Edits here are a draft; nothing is saved to the channel.</span></div>`;
+      bar = `<div class="draftbar idle" id="draftbar"><span class="muted">Profile edits are a draft until you save them to the channel.</span></div>`;
     }
   }
   $('report').innerHTML = `${head}${poolsNotice ? `<div class="notice">${esc(poolsNotice)}</div>` : ''}${bar}
@@ -2935,6 +2956,8 @@ function drawPools() {
 function wirePools() {
   const copy = $('copyYaml');
   if (copy) copy.addEventListener('click', copyYaml);
+  const savePool = $('savePool');
+  if (savePool) savePool.addEventListener('click', saveToChannel);
   const discard = $('discard');
   if (discard) discard.addEventListener('click', discardDraft);
 }
@@ -2951,6 +2974,7 @@ function wirePoolSec(sec) {
     b.setAttribute('aria-expanded', String(!row.hidden));
     b.textContent = row.hidden ? '▸ why' : '▾ why';
   });
+  wirePoolYaml(sec, pool);
   for (const w of sec.querySelectorAll('input.w')) {
     w.addEventListener('change', () => editDraft('update', pool, { index: Number(w.dataset.index), weight: parseFloat(w.value) }));
   }
@@ -3038,6 +3062,49 @@ async function editDraft(op, pool, entry) {
     setPoolsBusy(false);
     showEditError(String(e));
   }
+}
+
+// The pool's own lines of channel.yaml, edited as text and written back through the Edit page's check, backup and reload.
+function wirePoolYaml(sec, pool) {
+  const box = sec.querySelector('.poolyaml');
+  if (!box) return;
+  const text = box.querySelector('.blocktext'), msg = box.querySelector('.blockmsg'), save = box.querySelector('.saveblock');
+  const say = (t, bad) => { msg.textContent = t; msg.classList.toggle('bad', !!bad); };
+  box.addEventListener('toggle', async () => {
+    if (!box.open || text.dataset.loaded) return;
+    say('Reading channel.yaml…');
+    const r = await apiJson('POST', `/api/channels/${enc(poolsCtx.channel)}/pool-block`, { pool });
+    if (r.error) { say(r.error, true); return; }
+    text.value = r.block;
+    text.dataset.loaded = '1';
+    say('');
+  });
+  save.addEventListener('click', async () => {
+    if (!text.dataset.loaded) return;
+    save.disabled = true;
+    say('Checking and saving…');
+    const r = await apiJson('POST', `/api/channels/${enc(poolsCtx.channel)}/pool-block`, { pool, block: text.value });
+    save.disabled = false;
+    if (r.error) { say(r.error, true); return; }
+    afterSave(pool, r);
+  });
+}
+
+// A write to channel.yaml reloads the daemon; show the pool again from the new file.
+function afterSave(pool, r) {
+  poolsNotice = r.status === 'unchanged' ? 'Nothing changed in channel.yaml.' : `Saved ${pool} to channel.yaml. The previous file is kept as ${r.backup}.`;
+  loadPools(poolsCtx.channel, poolsCtx.draft, pool);
+}
+
+async function saveToChannel() {
+  const { channel, draft } = poolsCtx;
+  const pool = $('copyPool').value;
+  const btn = $('savePool');
+  btn.disabled = true;
+  const r = await apiJson('POST', `/api/channels/${enc(channel)}/pool-save`, { pool, draft });
+  btn.disabled = false;
+  if (r.error) { showEditError(r.error); return; }
+  afterSave(pool, r);
 }
 
 async function copyYaml() {

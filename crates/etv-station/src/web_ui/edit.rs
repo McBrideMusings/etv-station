@@ -105,14 +105,19 @@ fn name_line(line: &str) -> Option<(usize, String)> {
     Some((col, value.to_string()))
 }
 
-/// Replace, insert or delete the `profile:` block of the pool named `pool`.
-/// `block` is the new block at column 0 (empty to delete it). Refuses, rather
-/// than guess, when the pool's name is ambiguous, is not a block-style
-/// `name:` line, or its `profile:` block holds a comment that a rewrite would
-/// drop. Every other line, and the file's line endings, are kept.
-fn splice_profile(text: &str, pool: &str, block: &str) -> Result<String, String> {
-    let crlf = text.contains("\r\n");
-    let lines: Vec<&str> = text.split('\n').collect();
+/// Where a pool's list item sits in a channel file's lines.
+struct PoolSpan {
+    /// The item's first line (its dash line).
+    start: usize,
+    /// One past the item's last line.
+    end: usize,
+    /// The column the item's keys start at.
+    col: usize,
+}
+
+/// Find the block-style list item whose `name:` is `pool`. Refuses, rather than
+/// guess, when the name is ambiguous or is not a block-style `name:` line.
+fn locate_pool(lines: &[&str], pool: &str) -> Result<PoolSpan, String> {
     let named: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -162,6 +167,56 @@ fn splice_profile(text: &str, pool: &str, block: &str) -> Result<String, String>
             break;
         }
     }
+    Ok(PoolSpan { start, end, col })
+}
+
+/// The pool's whole list item as written in the file, comments included.
+/// Blank and comment lines that trail it belong to whatever follows.
+pub(super) fn pool_block_text(text: &str, pool: &str) -> Result<String, String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let span = locate_pool(&lines, pool)?;
+    let mut last = span.end;
+    while last > span.start + 1 && is_blank_or_comment(lines[last - 1]) {
+        last -= 1;
+    }
+    Ok(lines[span.start..last]
+        .iter()
+        .map(|l| l.trim_end_matches('\r'))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Replace the pool's whole list item with `block`, keeping every other line
+/// and the file's line endings.
+pub(super) fn replace_pool_block(text: &str, pool: &str, block: &str) -> Result<String, String> {
+    let crlf = text.contains("\r\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let span = locate_pool(&lines, pool)?;
+    let mut last = span.end;
+    while last > span.start + 1 && is_blank_or_comment(lines[last - 1]) {
+        last -= 1;
+    }
+    let eol = if crlf { "\r" } else { "" };
+    let mut out: Vec<String> = lines[..span.start].iter().map(|s| s.to_string()).collect();
+    out.extend(
+        block
+            .trim_end_matches(['\n', '\r'])
+            .lines()
+            .map(|l| format!("{}{eol}", l.trim_end_matches('\r'))),
+    );
+    out.extend(lines[last..].iter().map(|s| s.to_string()));
+    Ok(out.join("\n"))
+}
+
+/// Replace, insert or delete the `profile:` block of the pool named `pool`.
+/// `block` is the new block at column 0 (empty to delete it). Refuses when the
+/// pool cannot be located (see [`locate_pool`]) or its `profile:` block holds a
+/// comment that a rewrite would drop. Every other line, and the file's line
+/// endings, are kept.
+fn splice_profile(text: &str, pool: &str, block: &str) -> Result<String, String> {
+    let crlf = text.contains("\r\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let PoolSpan { start, end, col } = locate_pool(&lines, pool)?;
     let existing = (start..end)
         .find(|&i| indent_of(lines[i]) == col && lines[i].trim_start().starts_with("profile:"));
     let eol = if crlf { "\r" } else { "" };
@@ -202,8 +257,8 @@ fn splice_profile(text: &str, pool: &str, block: &str) -> Result<String, String>
             out.extend(keep(last_body + 1..lines.len()));
         }
         None => {
-            let mut last = at;
-            for (i, l) in lines.iter().enumerate().take(end).skip(at) {
+            let mut last = start;
+            for (i, l) in lines.iter().enumerate().take(end).skip(start) {
                 if !is_blank_or_comment(l) {
                     last = i;
                 }
@@ -214,6 +269,25 @@ fn splice_profile(text: &str, pool: &str, block: &str) -> Result<String, String>
         }
     }
     Ok(out.join("\n"))
+}
+
+/// Splice `profile` into `pool`'s block, then check the text parses and the
+/// pool reads back with exactly those entries: the splice is text surgery.
+fn splice_checked(text: &str, pool: &str, profile: &[ProfileEntry]) -> Result<String, String> {
+    let yaml = splice_profile(text, pool, &pools::profile_yaml(profile))?;
+    let after = parse(&yaml).map_err(|e| format!("the edited text no longer parses: {e}"))?;
+    let landed = after
+        .rule
+        .all_blocks()
+        .flat_map(|b| b.pools.iter())
+        .find(|p| p.name == pool)
+        .map(|p| p.profile.clone());
+    if landed.as_deref() != Some(profile) {
+        return Err(format!(
+            "could not place the profile edit in pool {pool:?}'s text; edit it as YAML"
+        ));
+    }
+    Ok(yaml)
 }
 
 /// `POST /api/channels/{ch}/profile`
@@ -254,22 +328,8 @@ pub(super) fn api_profile(state: &mut AppState, key: &str, body: &str) -> Answer
     }
     let mut profile = pool.profile.clone();
     apply_edit(&mut profile, &req.op, &req.entry)?;
-    let block = pools::profile_yaml(&profile);
-    let yaml = splice_profile(&req.yaml, &req.pool, &block)?;
-    // The splice is text surgery, so check it did what the entries say.
+    let yaml = splice_checked(&req.yaml, &req.pool, &profile)?;
     let after = parse(&yaml).map_err(|e| format!("the edited text no longer parses: {e}"))?;
-    let landed = after
-        .rule
-        .all_blocks()
-        .flat_map(|b| b.pools.iter())
-        .find(|p| p.name == req.pool)
-        .map(|p| p.profile.clone());
-    if landed.as_ref() != Some(&profile) {
-        return Err(format!(
-            "could not place the profile edit in pool {:?}'s text; edit it as YAML",
-            req.pool
-        ));
-    }
     tracing::info!(
         event = "ui.edit.profile",
         channel = key,
@@ -281,11 +341,85 @@ pub(super) fn api_profile(state: &mut AppState, key: &str, body: &str) -> Answer
     Ok((200, json!({ "yaml": yaml, "pools": profile_pools(&after) })))
 }
 
+/// `POST /api/channels/{ch}/pool-block {pool}` → the pool's whole list item as
+/// it stands in the deployed `channel.yaml`; with `block`, replaces that item
+/// with the text and writes the file through the Edit page's apply path (check,
+/// timestamped backup, reload).
+pub(super) fn api_pool_block(state: &mut AppState, key: &str, body: &str) -> Answer {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        pool: String,
+        #[serde(default)]
+        block: Option<String>,
+    }
+    let req: Request = serde_json::from_str(body).map_err(|e| format!("bad request body: {e}"))?;
+    let path = match channel_path(state, key)? {
+        Ok(p) => p,
+        Err(answer) => return answer,
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(block) = req.block else {
+        return Ok((
+            200,
+            json!({ "pool": req.pool, "block": pool_block_text(&text, &req.pool)? }),
+        ));
+    };
+    let yaml = replace_pool_block(&text, &req.pool, &block)?;
+    tracing::info!(event = "ui.edit.pool_block", channel = key, pool = %req.pool, "pool block replaced");
+    super::apply::api_apply(state, key, &json!({ "yaml": yaml }).to_string())
+}
+
+/// `POST /api/channels/{ch}/pool-save {pool, draft}` → write a draft's profile
+/// for one pool into `channel.yaml` (only that pool's `profile:` lines change),
+/// through the apply path, then drop the pool's draft edits.
+pub(super) fn api_pool_save(state: &mut AppState, key: &str, body: &str) -> Answer {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        pool: String,
+        draft: String,
+    }
+    let req: Request = serde_json::from_str(body).map_err(|e| format!("bad request body: {e}"))?;
+    let path = match channel_path(state, key)? {
+        Ok(p) => p,
+        Err(answer) => return answer,
+    };
+    let profile = match pools::draft_profile(state, key, &req.draft, &req.pool) {
+        Ok(p) => p,
+        Err(e) => return Ok((404, json!({ "error": e }))),
+    };
+    let Some(profile) = profile else {
+        return Err(format!("the draft has no edits to pool {:?}", req.pool));
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let yaml = splice_checked(&text, &req.pool, &profile)?;
+    let answer = super::apply::api_apply(state, key, &json!({ "yaml": yaml }).to_string())?;
+    if answer.0 == 200 {
+        pools::drop_draft_profile(state, key, &req.draft, &req.pool);
+    }
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const TEXT: &str = "# leading comment\nnumber: 1\nrule:\n  blocks:\n    - mode: all\n      pools:\n        - name: movies\n          plugin: p.rhai\n          # keep this\n          profile:\n            - { keyword: heist, weight: 2.0 }\n          ignore_keywords: [x]\n        - name: shows\n          plugin: p.rhai\n";
+
+    #[test]
+    fn a_pools_whole_block_is_read_and_replaced_and_the_rest_is_kept() {
+        let block = pool_block_text(TEXT, "movies").unwrap();
+        assert!(block.starts_with("        - name: movies\n"));
+        assert!(block.contains("# keep this"));
+        assert!(block.ends_with("ignore_keywords: [x]"));
+        assert!(!block.contains("shows"));
+        let edited = block.replace("heist", "caper");
+        let out = replace_pool_block(TEXT, "movies", &edited).unwrap();
+        assert!(out.starts_with("# leading comment\n"));
+        assert!(out.contains("keyword: caper"));
+        assert!(out.contains("        - name: shows\n"));
+        assert_eq!(replace_pool_block(&out, "movies", &block).unwrap(), TEXT);
+        assert!(pool_block_text(TEXT, "nope").is_err());
+    }
 
     #[test]
     fn line_of_reads_the_first_line_number() {

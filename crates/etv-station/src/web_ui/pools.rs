@@ -149,6 +149,9 @@ type BaselineKey = (String, String, Option<i64>);
 pub(super) struct PoolState {
     drafts: Drafts,
     baselines: HashMap<BaselineKey, Arc<Baseline>>,
+    /// A pool's resolved `exclude`/`require` profile entries (each a catalog or explorer
+    /// lookup of thousands of ids), kept until the channel file changes: `(channel, pool)`.
+    pub(super) resolved: HashMap<(String, String), (SystemTime, Arc<crate::profile::ResolvedProfile>)>,
     /// A channel's default Plex account, once resolved (Tautulli is asked once).
     accounts: HashMap<String, (SystemTime, Option<i64>)>,
 }
@@ -501,7 +504,7 @@ fn group_members<'a>(
         .collect()
 }
 
-fn mtime(path: &Path) -> SystemTime {
+pub(super) fn mtime(path: &Path) -> SystemTime {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH)
@@ -903,6 +906,24 @@ pub(super) fn api_draft_open(state: &mut AppState, key: &str, body: &str) -> Ans
         200,
         json!({ "draft": id, "channel": key, "account_id": account_id }),
     ))
+}
+
+/// A draft's edited profile for one pool: `Err` when the draft is gone,
+/// `Ok(None)` when it has no edits to that pool.
+pub(super) fn draft_profile(
+    state: &mut AppState,
+    key: &str,
+    id: &str,
+    pool: &str,
+) -> Result<Option<Vec<ProfileEntry>>, String> {
+    Ok(state.pools.drafts.touch(key, id)?.profiles.get(pool).cloned())
+}
+
+/// Forget a draft's edits to one pool, once they are saved to the channel.
+pub(super) fn drop_draft_profile(state: &mut AppState, key: &str, id: &str, pool: &str) {
+    if let Ok(d) = state.pools.drafts.touch(key, id) {
+        d.profiles.remove(pool);
+    }
 }
 
 /// `POST /api/channels/{ch}/drafts/{draft}/edits` `{op, pool, entry}`
@@ -1612,6 +1633,13 @@ mod tests {
         assert_eq!(movies["scored"], true, "{movies}");
         assert_eq!(movies["anytime"], true, "{movies}");
         assert_eq!(pool("plain", "films")["scored"], false);
+        let (status, checked) = call(
+            &mut f.state,
+            Method::Get,
+            &format!("/api/find/check?channel=foryou&pool=movies&id={id}"),
+            "",
+        );
+        assert_eq!((status, &checked["verdict"], &checked["pool"]), (200, &json!("in_pool"), &json!("movies")), "{checked}");
         let (status, rank) = call(
             &mut f.state,
             Method::Get,

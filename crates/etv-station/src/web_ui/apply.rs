@@ -433,6 +433,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pools_block_is_read_then_replaced_through_the_apply_path() {
+        let mut f = fixture(CHANNEL);
+        let (status, read) = call(
+            &mut f,
+            Method::Post,
+            "/api/channels/a/pool-block",
+            json!({ "pool": "movies" }),
+        );
+        assert_eq!(status, 200, "{read}");
+        let block = read["block"].as_str().unwrap().to_string();
+        assert!(block.contains("name: movies"), "{block}");
+        let (status, saved) = call(
+            &mut f,
+            Method::Post,
+            "/api/channels/a/pool-block",
+            json!({ "pool": "movies", "block": block.replace("order: random", "order: [unclosed") }),
+        );
+        // Text the loader rejects is refused and nothing is written.
+        assert_eq!(status, 422, "{saved}");
+        assert_eq!(std::fs::read_to_string(f.channel_file()).unwrap(), CHANNEL);
+        let (status, saved) = call(
+            &mut f,
+            Method::Post,
+            "/api/channels/a/pool-block",
+            json!({ "pool": "movies", "block": format!("{block}\n          # note") }),
+        );
+        assert_eq!(status, 200, "{saved}");
+        assert!(std::fs::read_to_string(f.channel_file()).unwrap().contains("# note"));
+        assert_eq!(f.backups().len(), 1);
+    }
+
+    #[test]
     fn a_profile_edit_rewrites_one_pools_block_and_keeps_the_rest_of_the_text() {
         let mut f = fixture(CHANNEL);
         let text = format!(

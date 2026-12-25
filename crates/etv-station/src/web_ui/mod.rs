@@ -69,7 +69,7 @@ use crate::tune_in_still::{MediaRemap, Neighbours, StillJpeg, TuneInStill, Unava
 use airing::api_airing_audit;
 use apply::{api_apply, api_apply_status};
 use channel::{ReviewState, api_channel_review, still_reply};
-use edit::{api_file, api_profile, api_validate};
+use edit::{api_file, api_pool_block, api_pool_save, api_profile, api_validate};
 use graphics::{
     api_channel_graphics, api_graphics_render, api_render, render_file, respond_render_file,
 };
@@ -430,6 +430,12 @@ fn dispatch(state: &mut AppState, method: &Method, path: &str, query: &str, body
             (Method::Post, [key, "profile"]) => {
                 return json_reply(api_profile(state, key, body));
             }
+            (Method::Post, [key, "pool-block"]) => {
+                return json_reply(api_pool_block(state, key, body));
+            }
+            (Method::Post, [key, "pool-save"]) => {
+                return json_reply(api_pool_save(state, key, body));
+            }
             (Method::Post, [key, "apply"]) => {
                 return json_reply(api_apply(state, key, body));
             }
@@ -492,6 +498,7 @@ fn dispatch(state: &mut AppState, method: &Method, path: &str, query: &str, body
         (Method::Get, "/api/search/tag") => api_search_tag(state, query),
         (Method::Get, "/api/search/item") => api_search_item(state, query),
         (Method::Get, "/api/find") => find::api_find(state, query),
+        (Method::Get, "/api/find/check") => find::api_find_check(state, query),
         (Method::Get, "/api/find/rank") => find::api_find_rank(state, query),
         _ => Ok((
             404,
