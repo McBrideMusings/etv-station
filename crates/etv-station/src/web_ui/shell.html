@@ -1383,7 +1383,7 @@ async function loadFind(id) {
     for (const c of data.channels) for (const p of c.pools) (p.verdict === 'in_pool' || p.verdict === 'checking' ? yes : no).push({ ...p, channel: c.channel });
     const byChannel = (list) => { const m = new Map(); for (const p of list) { if (!m.has(p.channel)) m.set(p.channel, []); m.get(p.channel).push(p); } return [...m]; };
     const head = `<h2>${esc(data.title)}${data.year ? ` <span class="muted">${esc(data.year)}</span>` : ''}</h2>
-      <p>${yes.length ? `Could be drawn from <b>${yes.length}</b> pool${yes.length === 1 ? '' : 's'} on <b>${byChannel(yes).length}</b> channel${byChannel(yes).length === 1 ? '' : 's'}.` : 'No pool on any channel can draw this title.'}</p>`;
+      <p>${yes.length ? `Could be drawn from <b>${yes.length}</b> pool${yes.length === 1 ? '' : 's'} on <b>${byChannel(yes).length}</b> channel${byChannel(yes).length === 1 ? '' : 's'}.` : progress ? '' : 'No pool on any channel can draw this title.'}</p>${progress ? `<p class="muted"><span class="spinner"></span>${esc(progress)}</p>` : ''}`;
     const yesHtml = byChannel(yes).map(([c, ps]) => `<section class="psched"><h3><a href="${channelHash(c, 'pools')}">${esc(findLabel(c))}</a></h3>${ps.map((p) => `<div class="phours"><div><code>${esc(p.pool)}</code> <span class="muted">airs: ${esc(airsText(p))}</span></div>
         ${p.verdict === 'checking' ? '<span class="muted"><span class="spinner"></span>Checking the pool\'s profile…</span>' : p.scored ? `<button type="button" class="rankbtn" data-channel="${esc(c)}" data-pool="${esc(p.pool)}">Rank in this pool</button> <span class="rankout muted" role="status"></span>` : '<span class="muted">An unscored pool: every member is eligible, in the pool\'s own order.</span>'}</div>`).join('')}</section>`).join('');
     const noHtml = no.length ? `<details><summary class="muted">Not drawn from ${no.length} other pool${no.length === 1 ? '' : 's'}</summary>${byChannel(no).map(([c, ps]) => `<section class="psched"><h3>${esc(findLabel(c))}</h3>${ps.map((p) => `<div class="phours muted"><code>${esc(p.pool)}</code>: ${esc(whyNot(p))}</div>`).join('')}</section>`).join('')}</details>` : '';
@@ -1399,7 +1399,17 @@ async function loadFind(id) {
       });
     }
   };
+  const keys = data.channels;
+  data.channels = [];
+  let progress = `Reading ${keys.length} channels…`;
   drawFind();
+  for (const [i, key] of keys.entries()) {
+    const one = await apiJson('GET', `/api/find/channel?channel=${enc(key)}&id=${enc(id)}`);
+    if (seq !== findSeq) return;
+    if (!one.error && one.pools && one.pools.length) data.channels.push(one);
+    progress = i + 1 < keys.length ? `Read ${i + 1} of ${keys.length} channels…` : '';
+    drawFind();
+  }
   // A pool whose profile is not resolved yet is asked one at a time, so the server answers other requests in between.
   for (const c of data.channels) {
     for (const p of c.pools) {

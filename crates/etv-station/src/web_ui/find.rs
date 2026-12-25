@@ -1,11 +1,16 @@
 //! Find a title: for one catalog entry, every pool on every channel and whether the entry could be
-//! drawn from it, with the reason when it cannot. `GET /api/find?id=<entry id>` answers from the
-//! pool's sources and its profile's `exclude`/`require` entries only, which are catalog queries and
-//! take milliseconds once a pool's profile is resolved. Resolving one (a lookup of thousands of ids per
-//! keyword) takes seconds, so a pool whose profile is not yet resolved answers `checking` and
-//! `GET /api/find/check?channel=&pool=&id=` resolves it (cached until the channel file changes); ranking a
-//! pool takes seconds more, so the rank is `GET /api/find/rank?channel=&pool=&id=`, which reuses the
-//! Pools page's cached ranking.
+//! drawn from it, with the reason when it cannot.
+//!
+//! * `GET /api/find?id=` → the title and the channel keys (instant).
+//! * `GET /api/find/channel?channel=&id=` → that channel's pools, each with a verdict from its sources
+//!   (the ids a source expression selects are cached ten minutes: evaluating one is ~0.3 s and a station
+//!   has hundreds of pools) and its profile's `exclude`/`require` entries.
+//! * `GET /api/find/check?channel=&pool=&id=` → resolves a pool answered `checking`: resolving a profile
+//!   (a lookup of thousands of ids per keyword) takes seconds, then is cached until the channel file changes.
+//! * `GET /api/find/rank?channel=&pool=&id=` → the entry's place in the pool's ranking, which reuses the
+//!   Pools page's cached ranking.
+//!
+//! The page asks one request at a time, so the single-threaded server answers other requests in between.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -83,6 +88,31 @@ fn resolved_profile(
     Ok(Some(profile))
 }
 
+const ID_SET_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The ids selected by `compute`, from the cache while younger than [`ID_SET_TTL`].
+fn id_set(
+    state: &mut AppState,
+    cache_key: String,
+    compute: impl FnOnce(&AppState) -> Result<Vec<String>, String>,
+) -> Result<Arc<HashSet<String>>, String> {
+    if let Some((at, set)) = state.pools.id_sets.get(&cache_key)
+        && at.elapsed() < ID_SET_TTL
+    {
+        return Ok(Arc::clone(set));
+    }
+    let set: Arc<HashSet<String>> = Arc::new(compute(state)?.into_iter().collect());
+    state
+        .pools
+        .id_sets
+        .retain(|_, (at, _)| at.elapsed() < ID_SET_TTL);
+    state
+        .pools
+        .id_sets
+        .insert(cache_key, (std::time::Instant::now(), Arc::clone(&set)));
+    Ok(set)
+}
+
 /// One pool's answer for `id`: `in_pool`, `not_in_sources`, `excluded`, `not_required`, `unchecked`, or
 /// (with `resolve` false) `checking` when the pool's profile has to be resolved before it can say.
 fn pool_verdict(
@@ -94,8 +124,12 @@ fn pool_verdict(
     resolve: bool,
 ) -> Value {
     if pool.plugin.is_none() {
-        return match crate::pattern::unscored_pool_ids(&state.catalog, pool, &loc.channel.groups) {
-            Ok(ids) if ids.iter().any(|i| i == id) => {
+        let cache_key = format!("unscored|{key}|{}|{:?}", pool.name, mtime(&loc.config_path));
+        let ids = id_set(state, cache_key, |s| {
+            crate::pattern::unscored_pool_ids(&s.catalog, pool, &loc.channel.groups)
+        });
+        return match ids {
+            Ok(ids) if ids.contains(id) => {
                 json!({ "verdict": "in_pool", "scored": false })
             }
             Ok(_) => json!({
@@ -114,15 +148,18 @@ fn pool_verdict(
         .clone()
         .map(|pairs| Value::Object(pairs.into_iter().map(|(k, v)| (k, json!(v))).collect()))
         .unwrap_or(Value::Null);
-    let ids = match crate::score::resolve_source_ids(
-        &state.catalog,
-        &scorer.plugin_path,
-        scorer.pool.sources.as_ref(),
-    ) {
+    let cache_key = format!("{}|{:?}", scorer.plugin_path.display(), scorer.pool.sources);
+    let ids = match id_set(state, cache_key, |s| {
+        crate::score::resolve_source_ids(
+            &s.catalog,
+            &scorer.plugin_path,
+            scorer.pool.sources.as_ref(),
+        )
+    }) {
         Ok(ids) => ids,
         Err(e) => return json!({ "verdict": "unchecked", "reason": e }),
     };
-    if !ids.iter().any(|i| i == id) {
+    if !ids.contains(id) {
         return json!({ "verdict": "not_in_sources", "sources": sources });
     }
     let profile = match resolved_profile(state, key, loc, &scorer.pool, resolve) {
@@ -177,34 +214,44 @@ pub(super) fn api_find(state: &mut AppState, query: &str) -> Answer {
         .map(std::path::Path::to_path_buf)
         .unwrap_or_default();
     let keys = lineup::lineup_keys(&station.lineup, &base);
-    let mut channels = Vec::new();
-    for key in keys {
-        let loc = match locate(state, &key)? {
-            Lookup::Ready(l) => *l,
-            Lookup::Missing(_) | Lookup::Broken { .. } => continue,
-        };
-        let schedules = schedules_json(&loc);
-        let mut seen = HashSet::new();
-        let pools: Vec<Value> = pools_of(&loc.channel)
-            .into_iter()
-            .filter(|p| seen.insert(p.name.clone()))
-            .map(|pool| {
-                let mut v = pool_verdict(state, &key, &loc, pool, &id, false);
-                let (on, anytime) = airs(&schedules, &pool.name);
-                if let Some(o) = v.as_object_mut() {
-                    o.insert("pool".to_string(), json!(pool.name));
-                    o.insert("airs".to_string(), json!(on));
-                    o.insert("anytime".to_string(), json!(anytime));
-                }
-                v
-            })
-            .collect();
-        channels.push(json!({ "channel": key, "pools": pools }));
-    }
     Ok((
         200,
-        json!({ "id": id, "title": entry.title, "year": entry.year, "kind": entry.kind, "channels": channels }),
+        json!({ "id": id, "title": entry.title, "year": entry.year, "kind": entry.kind, "channels": keys }),
     ))
+}
+
+/// `GET /api/find/channel?channel=&id=` → `{channel, pools: [{pool, verdict, ...}]}`: every pool of one channel.
+pub(super) fn api_find_channel(state: &mut AppState, query: &str) -> Answer {
+    let params = parse_query(query);
+    let get = |k: &str| params.get(k).cloned().unwrap_or_default();
+    let (key, id) = (get("channel"), get("id"));
+    let loc = match locate(state, &key)? {
+        Lookup::Ready(l) => *l,
+        Lookup::Missing(m) => return Ok((404, json!({ "error": m }))),
+        Lookup::Broken { reason, .. } => {
+            return Ok((
+                200,
+                json!({ "channel": key, "pools": [], "broken": reason }),
+            ));
+        }
+    };
+    let schedules = schedules_json(&loc);
+    let mut seen = HashSet::new();
+    let pools: Vec<Value> = pools_of(&loc.channel)
+        .into_iter()
+        .filter(|p| seen.insert(p.name.clone()))
+        .map(|pool| {
+            let mut v = pool_verdict(state, &key, &loc, pool, &id, false);
+            let (on, anytime) = airs(&schedules, &pool.name);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("pool".to_string(), json!(pool.name));
+                o.insert("airs".to_string(), json!(on));
+                o.insert("anytime".to_string(), json!(anytime));
+            }
+            v
+        })
+        .collect();
+    Ok((200, json!({ "channel": key, "pools": pools })))
 }
 
 /// `GET /api/find/rank?channel=&pool=&id=` → `{rank, count}`: the entry's place in the pool's ranking,

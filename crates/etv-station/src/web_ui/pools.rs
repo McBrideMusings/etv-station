@@ -151,6 +151,9 @@ pub(super) struct PoolState {
     baselines: HashMap<BaselineKey, Arc<Baseline>>,
     /// A pool's resolved `exclude`/`require` profile entries (each a catalog or explorer
     /// lookup of thousands of ids), kept until the channel file changes: `(channel, pool)`.
+    /// The ids a pool's sources select, by source expression: evaluating one over the catalog
+    /// takes ~0.3 s, and a station has hundreds of pools. Kept ten minutes (the catalog refreshes).
+    pub(super) id_sets: HashMap<String, (Instant, Arc<HashSet<String>>)>,
     pub(super) resolved: HashMap<(String, String), (SystemTime, Arc<crate::profile::ResolvedProfile>)>,
     /// A channel's default Plex account, once resolved (Tautulli is asked once).
     accounts: HashMap<String, (SystemTime, Option<i64>)>,
@@ -1622,8 +1625,15 @@ mod tests {
         let mut f = fixture();
         let (_, scored) = call(&mut f.state, Method::Get, "/api/channels/foryou/pools?pool=movies", "");
         let id = order(&scored)[0].clone();
-        let (status, found) = call(&mut f.state, Method::Get, &format!("/api/find?id={id}"), "");
-        assert_eq!(status, 200, "{found}");
+        let (status, head) = call(&mut f.state, Method::Get, &format!("/api/find?id={id}"), "");
+        assert_eq!(status, 200, "{head}");
+        assert!(head["channels"].as_array().unwrap().contains(&json!("foryou")), "{head}");
+        let mut found = json!({ "channels": [] });
+        for ch in ["foryou", "plain"] {
+            let (status, one) = call(&mut f.state, Method::Get, &format!("/api/find/channel?channel={ch}&id={id}"), "");
+            assert_eq!(status, 200, "{one}");
+            found["channels"].as_array_mut().unwrap().push(one);
+        }
         let pool = |channel: &str, name: &str| {
             let c = found["channels"].as_array().unwrap().iter().find(|c| c["channel"] == channel).unwrap();
             c["pools"].as_array().unwrap().iter().find(|p| p["pool"] == name).unwrap().clone()
