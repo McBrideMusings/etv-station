@@ -1,6 +1,6 @@
 # etv-station tasks. Bare `just` lists them, each with the comment above it.
 # Values (hosts, paths, tokens) come from .env, which `set dotenv-load` reads; see .env.example.
-# Cargo builds and tests run on this Mac (cargo is Turnstile's shim); image builds run on Tower's capped builder.
+# Cargo builds, tests and image builds run on the machine `just` runs on; a deploy sends the image to Tower.
 
 set dotenv-load
 set positional-arguments
@@ -14,7 +14,7 @@ _default:
 
 # --- lifecycle ---
 
-# Build the image on Tower's capped builder, stamped with HEAD's sha
+# Build the image on this machine, stamped with HEAD's sha
 build:
     tools/deploy.sh build
 
@@ -29,7 +29,7 @@ dev what="full" *args:
       *) echo "just dev full|station" >&2; exit 2 ;;
     esac
 
-# Back up, build and recreate the container: image (default), files (deploy/appdata only) or all; --dry-run, --force
+# Back up, build here, send to Tower and recreate the container: image (default), files (deploy/appdata only) or all; --dry-run, --force
 deploy target="image" *flags:
     tools/deploy.sh "$@"
 

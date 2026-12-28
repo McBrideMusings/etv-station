@@ -2,19 +2,19 @@
 # shellcheck disable=SC2029 # every ssh command here is built on this side on purpose
 # Build and deploy etv-station to the Unraid host. `just build` and `just deploy` call this.
 #
-#   tools/deploy.sh build                    # build the image on the host, deploy nothing
+#   tools/deploy.sh build                    # build the image on this machine, deploy nothing
 #   tools/deploy.sh image [--dry-run] [--force]
 #   tools/deploy.sh files [--dry-run]        # sync deploy/appdata only, then SIGHUP
 #   tools/deploy.sh all   [--dry-run] [--force]
 #
-# The image builds on the host, never here: the git-tracked files go to
-# BUILD_CONTEXT on the host, and the host's default builder is the capped
-# buildbox-bk BuildKit container (~/Projects/buildbox). tools/deploy-container.sh
-# then recreates the container from values in REMOTE_ENV_FILE on the host.
+# The image builds with the docker of the machine running this script, from the
+# git-tracked files. A deploy (image, all) streams it to the host with
+# `docker save | ssh docker load`, and tools/deploy-container.sh then recreates
+# the container from values in REMOTE_ENV_FILE on the host. `build` never
+# reaches the host.
 #
 # Reads from .env (just loads it): UNRAID_HOST, UNRAID_USER, APP_IMAGE,
-# ETV_REMOTE_ENV_FILE, ETV_BUILD_CONTEXT, ETV_STATION_BACKUP_DIR,
-# ETV_STATION_BACKUP_KEEP.
+# ETV_REMOTE_ENV_FILE, ETV_STATION_BACKUP_DIR, ETV_STATION_BACKUP_KEEP.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,11 +33,12 @@ case $target in
   *) echo "usage: tools/deploy.sh build|backup|image|files|all [--dry-run] [--force]" >&2; exit 2 ;;
 esac
 
-: "${UNRAID_HOST:?UNRAID_HOST is not set (.env)}"
 : "${APP_IMAGE:?APP_IMAGE is not set (.env)}"
-: "${ETV_REMOTE_ENV_FILE:?ETV_REMOTE_ENV_FILE is not set (.env): the env file on the host the container is built from}"
-: "${ETV_BUILD_CONTEXT:?ETV_BUILD_CONTEXT is not set (.env): the directory on the host the image builds from}"
-host=${UNRAID_USER:-root}@$UNRAID_HOST
+if [ "$target" != build ]; then
+  : "${UNRAID_HOST:?UNRAID_HOST is not set (.env)}"
+  : "${ETV_REMOTE_ENV_FILE:?ETV_REMOTE_ENV_FILE is not set (.env): the env file on the host the container is built from}"
+  host=${UNRAID_USER:-root}@$UNRAID_HOST
+fi
 
 # One value from the host's env file, so the mount paths are read where they apply.
 remote_var() {
@@ -57,26 +58,37 @@ backup() {
     bash -s <"$repo/tools/backup-station.sh"
 }
 
+# The git-tracked files as they are in the working tree, as a tar: gitignored
+# files (deploy/appdata, .env) never enter the build context.
+context() {
+  git -C "$repo" ls-files -z |
+    while IFS= read -r -d '' f; do
+      if [ -e "$repo/$f" ] || [ -L "$repo/$f" ]; then printf '%s\0' "$f"; fi
+    done |
+    tar -C "$repo" --null -T - -cf -
+}
+
 build() {
-  local revision created ctx
+  local revision created
   revision=$(git -C "$repo" rev-parse HEAD)
   [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] || revision=$revision-dirty
   created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  ctx=$(printf %q "$ETV_BUILD_CONTEXT")
-  # CARGO_BUILD_JOBS: docker/cargo-jobs.sh sizes jobs from /proc/meminfo, which
-  # inside the capped builder shows the host's memory, not the builder's 6 GB.
-  local build_cmd
-  build_cmd="docker build --build-arg ETV_STATION_REVISION=$revision --build-arg ETV_STATION_CREATED=$created --build-arg CARGO_BUILD_JOBS=4 -t $(printf %q "$APP_IMAGE") $ctx"
+  # --platform: the host is x86_64, whatever this machine is.
+  local build_cmd=(docker build --platform linux/amd64 --provenance=false
+    --build-arg "ETV_STATION_REVISION=$revision" --build-arg "ETV_STATION_CREATED=$created"
+    -t "$APP_IMAGE" -)
   if [ $dry = 1 ]; then
-    echo "== sync git-tracked files to $host:$ETV_BUILD_CONTEXT"
-    echo "== build: ssh $host $build_cmd"
+    echo "== build here, from the git-tracked files: ${build_cmd[*]}"
     return
   fi
-  echo "deploy: syncing git-tracked files to $host:$ETV_BUILD_CONTEXT"
-  ssh "$host" "rm -rf $ctx && mkdir -p $ctx"
-  git -C "$repo" ls-files -z | rsync -a --from0 --ignore-missing-args --files-from=- "$repo/" "$host:$ETV_BUILD_CONTEXT/"
-  echo "deploy: building $APP_IMAGE at $revision on $host"
-  ssh "$host" "$build_cmd"
+  echo "deploy: building $APP_IMAGE at $revision on $(uname -n)"
+  context | "${build_cmd[@]}"
+}
+
+ship() {
+  if [ $dry = 1 ]; then echo "== ship: docker save $APP_IMAGE | ssh $host docker load"; return; fi
+  echo "deploy: sending $APP_IMAGE to $host"
+  docker save "$APP_IMAGE" | ssh "$host" docker load
 }
 
 install_template() {
@@ -138,11 +150,13 @@ case $target in
     # The container step's dry run checks the host env file and the drift gate
     # before the backup and the build spend minutes on a deploy that would refuse.
     if [ $dry = 0 ]; then
+      docker info >/dev/null || { echo "deploy: docker is not usable on $(uname -n) (above); nothing was changed" >&2; exit 1; }
       dry=1 container >/dev/null || { echo "deploy: the container step refuses (above); nothing was changed" >&2; exit 1; }
       backup 1
     fi
     [ "$target" = all ] && files
     build
+    ship
     install_template
     container
     ;;
