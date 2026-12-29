@@ -849,7 +849,9 @@ thing that separates them, which is why the check reads
 
 - the expected encoder is present (`h264_vaapi` for `ETV_ACCEL=vaapi`)
 - `libx264` is **absent** — its presence is the fallback fingerprint
-- the configured render node (`/dev/dri/renderD128`) appears in the argv
+- the render node in use appears in the argv. With `ETV_VAAPI_DEVICE=auto` it is
+  the one the container logged at start (`VAAPI device: /dev/dri/renderD…`); the
+  number changes between host boots, so never expect a fixed one
 
 The expected encoder comes from the station's own `ETV_ACCEL` and
 `ETV_VAAPI_DEVICE`, the variables the channel configs are rendered from, so the

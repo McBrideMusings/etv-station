@@ -13,4 +13,9 @@ if resolve auto 2>/dev/null; then echo "FAIL: resolved with no Intel card" >&2; 
 card renderD129 0x8086
 [ "$(resolve auto)" = "$t/dri/renderD129" ] || { echo "FAIL: auto did not pick Intel" >&2; exit 1; }
 [ "$(resolve /dev/dri/renderD7)" = /dev/dri/renderD7 ] || { echo "FAIL: a named node changed" >&2; exit 1; }
+mkdir "$t/bin"
+printf '#!/bin/sh\necho "driver=$LIBVA_DRIVER_NAME" >&2\n' >"$t/bin/ffmpeg"
+chmod +x "$t/bin/ffmpeg"
+seen=$(PATH=$t/bin:$PATH ETV_ACCEL=vaapi ETV_VAAPI_DRIVER=ihd LIBVA_DRIVER_NAME=wrong ETV_VAAPI_DEVICE=/dev/dri/renderD7 bash "$script" --check 2>&1 >/dev/null)
+[ "$seen" = driver=iHD ] || { echo "FAIL: the check did not use the channels' driver ($seen)" >&2; exit 1; }
 echo ok

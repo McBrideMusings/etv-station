@@ -24,6 +24,12 @@ if [ "$device" = auto ]; then
 fi
 
 if [ "${1:-}" = --check ] && [ "${ETV_ACCEL:-}" = vaapi ]; then
+    # Channels run ffmpeg with LIBVA_DRIVER_NAME set from ETV_VAAPI_DRIVER, so the check does too.
+    case ${ETV_VAAPI_DRIVER:-} in
+        ihd | iHD | Ihd) export LIBVA_DRIVER_NAME=iHD ;;
+        i965 | I965) export LIBVA_DRIVER_NAME=i965 ;;
+        radeonsi | RadeonSI) export LIBVA_DRIVER_NAME=radeonsi ;;
+    esac
     ffmpeg -hide_banner -loglevel error -init_hw_device "vaapi=va:$device" \
         -f lavfi -i nullsrc=s=64x64 -frames:v 1 -f null - >&2 \
         || { echo "VAAPI cannot open $device" >&2; exit 1; }
